@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
+# Python dependencies of the Pullpiri mock (scripts/mock_pullpiri.py) and its tests.
+# Install from the TIMPANI root:
+#   python3 -m venv .venv && .venv/bin/pip install -r scripts/requirements.txt
+#
+# The lower bounds come from the generated stubs: schedinfo_pb2.py checks the
+# protobuf runtime (gencode 6.31.1) and schedinfo_pb2_grpc.py checks grpcio (1.80.0).
+grpcio>=1.80.0,<2
+protobuf>=6.31.1,<7
+PyYAML>=6.0,<7
+# Stub generator used by scripts/gen_proto_stubs.sh. Keep it exact so that
+# regenerated stubs keep the same runtime requirements.
+grpcio-tools==1.80.0
+# Tests: .venv/bin/python -m pytest scripts/tests
+pytest>=8,<10

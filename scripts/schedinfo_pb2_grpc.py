@@ -102,6 +102,83 @@ class SchedInfoService(object):
             _registered_method=True)
 
 
+class RecoveryServiceStub(object):
+    """RecoveryService in Timpani-O
+    """
+
+    def __init__(self, channel):
+        """Constructor.
+
+        Args:
+            channel: A grpc.Channel.
+        """
+        self.EnforceRecoveryPolicy = channel.unary_unary(
+                '/schedinfo.v1.RecoveryService/EnforceRecoveryPolicy',
+                request_serializer=schedinfo__pb2.RecoveryCommand.SerializeToString,
+                response_deserializer=schedinfo__pb2.Response.FromString,
+                _registered_method=True)
+
+
+class RecoveryServiceServicer(object):
+    """RecoveryService in Timpani-O
+    """
+
+    def EnforceRecoveryPolicy(self, request, context):
+        """Enforce a recovery policy
+        From Pullpiri to Timpani-O
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+
+def add_RecoveryServiceServicer_to_server(servicer, server):
+    rpc_method_handlers = {
+            'EnforceRecoveryPolicy': grpc.unary_unary_rpc_method_handler(
+                    servicer.EnforceRecoveryPolicy,
+                    request_deserializer=schedinfo__pb2.RecoveryCommand.FromString,
+                    response_serializer=schedinfo__pb2.Response.SerializeToString,
+            ),
+    }
+    generic_handler = grpc.method_handlers_generic_handler(
+            'schedinfo.v1.RecoveryService', rpc_method_handlers)
+    server.add_generic_rpc_handlers((generic_handler,))
+    server.add_registered_method_handlers('schedinfo.v1.RecoveryService', rpc_method_handlers)
+
+
+ # This class is part of an EXPERIMENTAL API.
+class RecoveryService(object):
+    """RecoveryService in Timpani-O
+    """
+
+    @staticmethod
+    def EnforceRecoveryPolicy(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/schedinfo.v1.RecoveryService/EnforceRecoveryPolicy',
+            schedinfo__pb2.RecoveryCommand.SerializeToString,
+            schedinfo__pb2.Response.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+
 class FaultServiceStub(object):
     """FaultService in Pullpiri
     """

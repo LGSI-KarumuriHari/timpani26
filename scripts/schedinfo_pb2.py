@@ -24,27 +24,35 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0fschedinfo.proto\x12\x0cschedinfo.v1\"\x1a\n\x08Response\x12\x0e\n\x06status\x18\x01 \x01(\x05\"\xd8\x01\n\x08TaskInfo\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x10\n\x08priority\x18\x02 \x01(\x05\x12)\n\x06policy\x18\x03 \x01(\x0e\x32\x19.schedinfo.v1.SchedPolicy\x12\x14\n\x0c\x63pu_affinity\x18\x04 \x01(\x04\x12\x0e\n\x06period\x18\x05 \x01(\x05\x12\x14\n\x0crelease_time\x18\x06 \x01(\x05\x12\x0f\n\x07runtime\x18\x07 \x01(\x05\x12\x10\n\x08\x64\x65\x61\x64line\x18\x08 \x01(\x05\x12\x0f\n\x07node_id\x18\t \x01(\t\x12\x11\n\tmax_dmiss\x18\n \x01(\x05\"G\n\tSchedInfo\x12\x13\n\x0bworkload_id\x18\x01 \x01(\t\x12%\n\x05tasks\x18\x02 \x03(\x0b\x32\x16.schedinfo.v1.TaskInfo\"k\n\tFaultInfo\x12\x13\n\x0bworkload_id\x18\x01 \x01(\t\x12\x0f\n\x07node_id\x18\x02 \x01(\t\x12\x11\n\ttask_name\x18\x03 \x01(\t\x12%\n\x04type\x18\x04 \x01(\x0e\x32\x17.schedinfo.v1.FaultType*+\n\x0bSchedPolicy\x12\n\n\x06NORMAL\x10\x00\x12\x08\n\x04\x46IFO\x10\x01\x12\x06\n\x02RR\x10\x02*#\n\tFaultType\x12\x0b\n\x07UNKNOWN\x10\x00\x12\t\n\x05\x44MISS\x10\x01\x32U\n\x10SchedInfoService\x12\x41\n\x0c\x41\x64\x64SchedInfo\x12\x17.schedinfo.v1.SchedInfo\x1a\x16.schedinfo.v1.Response\"\x00\x32P\n\x0c\x46\x61ultService\x12@\n\x0bNotifyFault\x12\x17.schedinfo.v1.FaultInfo\x1a\x16.schedinfo.v1.Response\"\x00\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0fschedinfo.proto\x12\x0cschedinfo.v1\"\x1a\n\x08Response\x12\x0e\n\x06status\x18\x01 \x01(\x05\"\xd8\x01\n\x08TaskInfo\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x10\n\x08priority\x18\x02 \x01(\x05\x12)\n\x06policy\x18\x03 \x01(\x0e\x32\x19.schedinfo.v1.SchedPolicy\x12\x14\n\x0c\x63pu_affinity\x18\x04 \x01(\x04\x12\x0e\n\x06period\x18\x05 \x01(\x05\x12\x14\n\x0crelease_time\x18\x06 \x01(\x05\x12\x0f\n\x07runtime\x18\x07 \x01(\x05\x12\x10\n\x08\x64\x65\x61\x64line\x18\x08 \x01(\x05\x12\x0f\n\x07node_id\x18\t \x01(\t\x12\x11\n\tmax_dmiss\x18\n \x01(\x05\"]\n\x0fRecoveryCommand\x12\x13\n\x0bworkload_id\x18\x01 \x01(\t\x12\x35\n\x0frecovery_policy\x18\x02 \x01(\x0e\x32\x1c.schedinfo.v1.RecoveryPolicy\"|\n\tSchedInfo\x12\x13\n\x0bworkload_id\x18\x01 \x01(\t\x12%\n\x05tasks\x18\x02 \x03(\x0b\x32\x16.schedinfo.v1.TaskInfo\x12\x33\n\x0etemporal_class\x18\x03 \x01(\x0e\x32\x1b.schedinfo.v1.TemporalClass\"\x85\x01\n\tFaultInfo\x12\x13\n\x0bworkload_id\x18\x01 \x01(\t\x12\x0f\n\x07node_id\x18\x02 \x01(\t\x12\x11\n\ttask_name\x18\x03 \x01(\t\x12%\n\x04type\x18\x04 \x01(\x0e\x32\x17.schedinfo.v1.FaultType\x12\x18\n\x10\x63umulative_dmiss\x18\x05 \x01(\r*+\n\x0bSchedPolicy\x12\n\n\x06NORMAL\x10\x00\x12\x08\n\x04\x46IFO\x10\x01\x12\x06\n\x02RR\x10\x02*=\n\rTemporalClass\x12\x15\n\x11TEMPORAL_PERIODIC\x10\x00\x12\x15\n\x11TEMPORAL_SPORADIC\x10\x01*g\n\x0eRecoveryPolicy\x12\x14\n\x10RECOVERY_UNKNOWN\x10\x00\x12\x11\n\rRECOVERY_STOP\x10\x01\x12\x14\n\x10RECOVERY_RESTART\x10\x02\x12\x16\n\x12RECOVERY_TERMINATE\x10\x03*#\n\tFaultType\x12\x0b\n\x07UNKNOWN\x10\x00\x12\t\n\x05\x44MISS\x10\x01\x32U\n\x10SchedInfoService\x12\x41\n\x0c\x41\x64\x64SchedInfo\x12\x17.schedinfo.v1.SchedInfo\x1a\x16.schedinfo.v1.Response\"\x00\x32\x63\n\x0fRecoveryService\x12P\n\x15\x45nforceRecoveryPolicy\x12\x1d.schedinfo.v1.RecoveryCommand\x1a\x16.schedinfo.v1.Response\"\x00\x32P\n\x0c\x46\x61ultService\x12@\n\x0bNotifyFault\x12\x17.schedinfo.v1.FaultInfo\x1a\x16.schedinfo.v1.Response\"\x00\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'schedinfo_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_SCHEDPOLICY']._serialized_start=462
-  _globals['_SCHEDPOLICY']._serialized_end=505
-  _globals['_FAULTTYPE']._serialized_start=507
-  _globals['_FAULTTYPE']._serialized_end=542
+  _globals['_SCHEDPOLICY']._serialized_start=637
+  _globals['_SCHEDPOLICY']._serialized_end=680
+  _globals['_TEMPORALCLASS']._serialized_start=682
+  _globals['_TEMPORALCLASS']._serialized_end=743
+  _globals['_RECOVERYPOLICY']._serialized_start=745
+  _globals['_RECOVERYPOLICY']._serialized_end=848
+  _globals['_FAULTTYPE']._serialized_start=850
+  _globals['_FAULTTYPE']._serialized_end=885
   _globals['_RESPONSE']._serialized_start=33
   _globals['_RESPONSE']._serialized_end=59
   _globals['_TASKINFO']._serialized_start=62
   _globals['_TASKINFO']._serialized_end=278
-  _globals['_SCHEDINFO']._serialized_start=280
-  _globals['_SCHEDINFO']._serialized_end=351
-  _globals['_FAULTINFO']._serialized_start=353
-  _globals['_FAULTINFO']._serialized_end=460
-  _globals['_SCHEDINFOSERVICE']._serialized_start=544
-  _globals['_SCHEDINFOSERVICE']._serialized_end=629
-  _globals['_FAULTSERVICE']._serialized_start=631
-  _globals['_FAULTSERVICE']._serialized_end=711
+  _globals['_RECOVERYCOMMAND']._serialized_start=280
+  _globals['_RECOVERYCOMMAND']._serialized_end=373
+  _globals['_SCHEDINFO']._serialized_start=375
+  _globals['_SCHEDINFO']._serialized_end=499
+  _globals['_FAULTINFO']._serialized_start=502
+  _globals['_FAULTINFO']._serialized_end=635
+  _globals['_SCHEDINFOSERVICE']._serialized_start=887
+  _globals['_SCHEDINFOSERVICE']._serialized_end=972
+  _globals['_RECOVERYSERVICE']._serialized_start=974
+  _globals['_RECOVERYSERVICE']._serialized_end=1073
+  _globals['_FAULTSERVICE']._serialized_start=1075
+  _globals['_FAULTSERVICE']._serialized_end=1155
 # @@protoc_insertion_point(module_scope)
