@@ -229,6 +229,7 @@ set(TIMPANI_N_SOURCES
     src/timer_master.cpp
     src/bpf_loader.cpp
     src/fault_monitor.cpp
+    src/replenisher.cpp
     src/task_registry.cpp
     src/phase0_prepare.cpp
     src/phase0_handover.cpp
