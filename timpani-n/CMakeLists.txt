@@ -386,6 +386,9 @@ if(BUILD_TESTS)
 
     add_test(NAME Phase0AttemptTest COMMAND test_phase0_attempt)
     set_tests_properties(Phase0AttemptTest PROPERTIES TIMEOUT 30)
+
+    # Host tests of the CBS window rules (tests/); also builds stand-alone.
+    add_subdirectory(tests)
 endif()
 
     # ============================================================================
