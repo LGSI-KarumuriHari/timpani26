@@ -298,8 +298,50 @@ bool GlobalScheduler::assign_cpus(const std::string& node_id,
     }
 
     std::map<int, std::vector<ClassifiedTask>> cpu_tt_tasks;
+    std::map<std::string, int> tt_workload_cpu;
+
+    // Preserve explicit Phase 0 assignments before placing new workloads.
+    for (const auto& [wl_id, task_indices] : tt_workload_groups) {
+        int pinned_cpu = -1;
+        for (size_t idx : task_indices) {
+            const int task_cpu = tt_tasks[idx].assigned_cpu;
+            if (task_cpu < 0) continue;
+            if (std::find(available_cpus.begin(), available_cpus.end(),
+                          task_cpu) == available_cpus.end()) {
+                TLOG_ERROR("Pinned TT workload '", wl_id,
+                           "' uses unavailable CPU ", task_cpu);
+                return false;
+            }
+            if (pinned_cpu >= 0 && pinned_cpu != task_cpu) {
+                TLOG_ERROR("Pinned TT workload '", wl_id,
+                           "' spans multiple CPUs");
+                return false;
+            }
+            pinned_cpu = task_cpu;
+        }
+        if (pinned_cpu >= 0) {
+            for (size_t idx : task_indices) {
+                tt_tasks[idx].assigned_cpu = pinned_cpu;
+                cpu_tt_tasks[pinned_cpu].push_back(tt_tasks[idx]);
+            }
+            double wl_util = 0.0;
+            for (size_t idx : task_indices) {
+                if (tt_tasks[idx].period_us > 0) {
+                    wl_util += static_cast<double>(tt_tasks[idx].wcet_us) /
+                               tt_tasks[idx].period_us;
+                }
+            }
+            cpu_schedules[pinned_cpu].u_tt += wl_util;
+            tt_workload_cpu[wl_id] = pinned_cpu;
+            TLOG_INFO("  TT workload '", wl_id, "' → CPU ", pinned_cpu,
+                      " (pinned, ", task_indices.size(), " tasks, U_tt=",
+                      cpu_schedules[pinned_cpu].u_tt, ")");
+        }
+    }
 
     for (const auto& [wl_id, task_indices] : tt_workload_groups) {
+        if (tt_workload_cpu.count(wl_id) != 0) continue;
+
         std::vector<ClassifiedTask> wl_tasks;
         wl_tasks.reserve(task_indices.size());
         double wl_util = 0.0;
@@ -343,6 +385,7 @@ bool GlobalScheduler::assign_cpus(const std::string& node_id,
             cpu_tt_tasks[chosen_cpu].push_back(tt_tasks[idx]);
         }
         cpu_schedules[chosen_cpu].u_tt += wl_util;
+        tt_workload_cpu[wl_id] = chosen_cpu;
 
         TLOG_INFO("  TT workload '", wl_id, "' → CPU ", chosen_cpu, " (",
                   task_indices.size(), " tasks, U_wl=", wl_util,
