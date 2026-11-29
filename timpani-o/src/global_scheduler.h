@@ -207,7 +207,24 @@ private:
     bool assign_cpus(const std::string& node_id,
                      std::vector<ClassifiedTask>& tt_tasks,
                      std::vector<ClassifiedTask>& cbs_tasks,
-                     std::map<int, PerCpuSchedule>& cpu_schedules);
+                     std::map<int, PerCpuSchedule>& cpu_schedules,
+                     InfeasibleError& error);
+
+    /**
+     * @brief Checks whether a TT workload fits on a candidate CPU.
+     *
+     * Verifies utilization bound (U_tt + U_cbs + U_OVERHEAD <= U_BOUND),
+     * harmonic period constraint across all TT tasks on the CPU, slot
+     * capacity, and deadline-feasible TT slot placement.
+     */
+    bool can_fit_tt_workload_on_cpu(
+        int cpu,
+        const std::vector<ClassifiedTask>& existing_cpu_tt,
+        const std::vector<ClassifiedTask>& workload_tasks,
+        double current_u_tt,
+        double current_u_cbs,
+        double workload_util,
+        InfeasibleError& error);
 
     // ── Step 3: TT slot placement (per CPU) ──
     bool place_tt_slots(int cpu,
