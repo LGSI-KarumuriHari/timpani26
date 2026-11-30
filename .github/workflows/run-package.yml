@@ -1,0 +1,47 @@
+name: Package Release Artifacts
+
+# Reusable workflow that builds the release-mode binaries of the listed
+# components for amd64 and arm64 and uploads each as a workflow artifact
+# (tarball + SHA-256) named "package-<component>-<arch>".
+# To package another component, add it to the `component` list below.
+# timpani-n is not enabled yet: scripts/cpp/installdeps.sh and
+# scripts/cpp/build.sh do not support it. Enable it once they do.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.component }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # TODO: add timpani-n once installdeps.sh and build.sh support it
+        component: [timpani-o]  # , timpani-n
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: ./scripts/cpp/installdeps.sh ${{ matrix.component }}
+
+      - name: Build and package
+        run: ./scripts/cpp/package.sh ${{ matrix.component }} ${{ matrix.arch }}
+
+      - name: Upload package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.component }}-${{ matrix.arch }}
+          path: dist/packages/*
+          if-no-files-found: error

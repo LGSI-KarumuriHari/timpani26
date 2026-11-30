@@ -1,0 +1,212 @@
+name: Release
+
+# Runs when a release tag is pushed, e.g. `git tag v2026.08.0 && git push origin v2026.08.0`.
+#
+# Flow (same shape as the pullpiri release):
+#   1. CI gates              full C/C++ CI, lint, docs, workflow YAML
+#   2. package               release binaries of timpani-o (amd64, arm64);
+#                            timpani-n will be added later
+#   3. publish-release       upload packages, checksums, reports, docs and the
+#                            Eclipse quality manifest to the GitHub Release
+#   4. build-and-push        multi-arch timpani-o container image to GHCR
+on:
+  push:
+    tags:
+      - v*
+
+# Cancel any in-progress run if the same tag is pushed again
+concurrency:
+  group: "release-${{ github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Step 1: Full CI gates
+  run-timpani-o-ci:
+    uses: ./.github/workflows/run-timpani-o-ci.yml
+
+  run-native-libs-ci:
+    uses: ./.github/workflows/run-native-libs-ci.yml
+
+  run-cpp-lint:
+    uses: ./.github/workflows/run-cpp-lint.yml
+
+  run-doc-lint:
+    uses: ./.github/workflows/run-doc.yml
+
+  run-yaml-validation:
+    uses: ./.github/workflows/run-validate.yml
+
+  # Step 2: Release binaries (built in parallel with the CI gates, but only
+  # published if every gate passes)
+  package:
+    uses: ./.github/workflows/run-package.yml
+
+  # Step 3: Collect everything and publish it to the GitHub Release
+  publish-release:
+    name: Collect and upload release artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs:
+      - run-timpani-o-ci
+      - run-native-libs-ci
+      - run-cpp-lint
+      - run-doc-lint
+      - run-yaml-validation
+      - package
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      # Release binaries: dist/packages/<component>-<version>-...tar.gz(.sha256)
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist/packages
+
+      # Reports of all CI jobs (tests, coverage, lint, build, deny, ...).
+      # Each artifact lands in its own sub-directory of dist/artifacts.
+      - name: Download CI reports
+        uses: actions/download-artifact@v8
+        with:
+          path: dist/artifacts
+
+      - name: Assemble release assets
+        shell: bash
+        run: |
+          mkdir -p dist/release
+
+          # All reports in one archive (binaries and packages are published
+          # separately, so leave them out here)
+          tar czf dist/release/ci-reports.tar.gz -C dist/artifacts \
+            --exclude='package-*' --exclude='*-binary-*' .
+
+          # timpani-o coverage (HTML, Cobertura XML, LCOV)
+          tar czf dist/release/coverage-timpani-o.tar.gz \
+            -C dist/artifacts/timpani-o-coverage-report .
+
+          # Combined checksum file for every package
+          cp dist/packages/*.tar.gz dist/release/
+          (cd dist/release && sha256sum timpani-*.tar.gz > SHA256SUMS-timpani)
+          cat dist/release/SHA256SUMS-timpani
+
+          # Changelog and documentation
+          cp CHANGELOG.md dist/release/CHANGELOG.md
+          tar czf dist/release/doc-archive.tar.gz doc/ README.md
+
+      - name: Upload binary packages and checksums to release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/release/timpani-*.tar.gz
+          file_glob: true
+          tag: ${{ github.ref }}
+
+      - name: Upload checksum file to release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/release/SHA256SUMS-timpani
+          tag: ${{ github.ref }}
+
+      - name: Upload CI reports to release
+        uses: svenstaro/upload-release-action@v2
+        id: upload_ci_reports
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/release/ci-reports.tar.gz
+          tag: ${{ github.ref }}
+
+      - name: Upload timpani-o coverage report to release
+        uses: svenstaro/upload-release-action@v2
+        id: upload_coverage
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/release/coverage-timpani-o.tar.gz
+          tag: ${{ github.ref }}
+
+      - name: Upload CHANGELOG to release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/release/CHANGELOG.md
+          tag: ${{ github.ref }}
+
+      - name: Upload README to release
+        uses: svenstaro/upload-release-action@v2
+        id: upload_readme
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: README.md
+          tag: ${{ github.ref }}
+
+      - name: Upload Coding Guidelines to release
+        uses: svenstaro/upload-release-action@v2
+        id: upload_coding_guidelines
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: doc/contribution/coding-rule.md
+          tag: ${{ github.ref }}
+
+      - name: Upload Release Process to release
+        uses: svenstaro/upload-release-action@v2
+        id: upload_release_process
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: .github/workflows/release.yml
+          tag: ${{ github.ref }}
+
+      - name: Upload doc archive to release
+        uses: svenstaro/upload-release-action@v2
+        id: upload_doc
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/release/doc-archive.tar.gz
+          tag: ${{ github.ref }}
+
+      # Fetch latest release metadata (used by quality manifest tool)
+      - name: Gets latest created release info
+        id: latest_release_info
+        uses: joutvhu/get-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Generate quality manifest using Eclipse Dash QuEVee
+      - name: Collect quality artifacts with quevee
+        id: quevee_manifest
+        uses: eclipse-dash/quevee@v1
+        with:
+          release_url: ${{ steps.latest_release_info.outputs.html_url }}
+          artifacts_readme: ${{ steps.upload_readme.outputs.browser_download_url }}
+          artifacts_coding_guidelines: ${{ steps.upload_coding_guidelines.outputs.browser_download_url }}
+          artifacts_release_process: ${{ steps.upload_release_process.outputs.browser_download_url }}
+          artifacts_documentation: ${{ steps.upload_doc.outputs.browser_download_url }}
+          artifacts_requirements: ${{ steps.upload_doc.outputs.browser_download_url }}
+          artifacts_testing: >
+            ${{ steps.upload_ci_reports.outputs.browser_download_url }},
+            ${{ steps.upload_coverage.outputs.browser_download_url }}
+
+      # Upload the generated quality manifest to GitHub Release
+      - name: Upload quality manifest to release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: ${{ steps.quevee_manifest.outputs.manifest_file }}
+          tag: ${{ github.ref }}
+
+  # Step 4: Build and push the multi-arch container image to GHCR
+  build-and-push-container:
+    name: Build and Push Container Image
+    needs: publish-release
+    uses: ./.github/workflows/build-container.yml
+    permissions:
+      contents: read
+      packages: write
