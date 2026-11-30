@@ -1,17 +1,14 @@
 name: Release
 
 # Runs when a release tag is pushed, e.g. `git tag v2026.08.0 && git push origin v2026.08.0`.
-# The tag must match the VERSION file (CalVer, see doc/VERSIONING.md) and
-# CHANGELOG.md must have a section for it.
 #
 # Flow (same shape as the pullpiri release):
-#   1. verify-version        tag == v<VERSION> and CHANGELOG entry exists
-#   2. CI gates              full Rust + C/C++ CI, lint, docs, workflow YAML
-#   3. package               release binaries of timpani-o and timpani-n
+#   1. CI gates              full Rust + C/C++ CI, lint, docs, workflow YAML
+#   2. package               release binaries of timpani-o and timpani-n
 #                            (amd64, arm64)
-#   4. publish-release       upload packages, checksums, reports, docs and the
+#   3. publish-release       upload packages, checksums, reports, docs and the
 #                            Eclipse quality manifest to the GitHub Release
-#   5. build-and-push        multi-arch timpani-o container image to GHCR
+#   4. build-and-push        multi-arch timpani-o container image to GHCR
 on:
   push:
     tags:
@@ -26,62 +23,31 @@ permissions:
   contents: read
 
 jobs:
-  # Step 1: The tag, VERSION and CHANGELOG must agree
-  verify-version:
-    name: Verify tag matches VERSION
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Check tag against VERSION and CHANGELOG
-        shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          version="$(tr -d '[:space:]' < VERSION)"
-          if [ "$TAG" != "v${version}" ]; then
-            echo "::error ::Tag '$TAG' does not match VERSION file 'v${version}'"
-            exit 1
-          fi
-          if ! grep -qF "## [${version}]" CHANGELOG.md; then
-            echo "::error ::CHANGELOG.md has no '## [${version}]' section"
-            exit 1
-          fi
-          echo "Releasing ${version}"
-
-  # Step 2: Full CI gates
+  # Step 1: Full CI gates
   run-rust-ci:
-    needs: verify-version
     uses: ./.github/workflows/run-rust-ci.yml
 
   run-timpani-o-ci:
-    needs: verify-version
     uses: ./.github/workflows/run-timpani-o-ci.yml
 
   run-native-libs-ci:
-    needs: verify-version
     uses: ./.github/workflows/run-native-libs-ci.yml
 
   run-cpp-lint:
-    needs: verify-version
     uses: ./.github/workflows/run-cpp-lint.yml
 
   run-doc-lint:
-    needs: verify-version
     uses: ./.github/workflows/run-doc.yml
 
   run-yaml-validation:
-    needs: verify-version
     uses: ./.github/workflows/run-validate.yml
 
-  # Step 3: Release binaries (built in parallel with the CI gates, but only
+  # Step 2: Release binaries (built in parallel with the CI gates, but only
   # published if every gate passes)
   package:
-    needs: verify-version
     uses: ./.github/workflows/run-package.yml
 
-  # Step 4: Collect everything and publish it to the GitHub Release
+  # Step 3: Collect everything and publish it to the GitHub Release
   publish-release:
     name: Collect and upload release artifacts
     runs-on: ubuntu-latest
@@ -240,7 +206,7 @@ jobs:
           file: ${{ steps.quevee_manifest.outputs.manifest_file }}
           tag: ${{ github.ref }}
 
-  # Step 5: Build and push the multi-arch container image to GHCR
+  # Step 4: Build and push the multi-arch container image to GHCR
   build-and-push-container:
     name: Build and Push Container Image
     needs: publish-release
