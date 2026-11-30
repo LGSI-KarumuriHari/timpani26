@@ -23,10 +23,11 @@ extern "C" {
 #define JOB_ACTIVE 1
 
 /* Flags of the current execution interval (TaskMeta.job_flags).
- * Bits 0, 2 and 3 are retired and must not be reused. Bit 4 keeps its DMISS
- * meaning while the BPF deadline check exists and is retired with it. */
+ * Bits 0, 2, 3 and 4 are retired and must not be reused (LLD-008 4.1): MIT
+ * violation, early deadline miss, marker and deadline miss. BPF judges no
+ * L2 deadline and no inter-arrival time. Bit 5 is reserved for the task-exit
+ * record. */
 #define JOB_FLAG_THROTTLED (1u << 1) /* server was throttled in this interval */
-#define JOB_FLAG_DMISS (1u << 4)     /* transitional, see job_fsm.h */
 #define JOB_FLAG_CARRYOVER (1u << 6) /* interval started without a refill */
 
 /* Tolerance of the activation refill rule only (see cbs_on_activation() in
@@ -60,7 +61,7 @@ struct CbsState {
     __u32 budget_us;
     __u32 period_us;          /* T_s: length of a replenishment window */
     __u32 remaining_us;
-    __u32 deadline_us;
+    __u32 deadline_us;        /* kept for user space; BPF does not use it */
     __u64 exec_start_ns;
     __u64 replenish_at_ns;    /* end of the current window; 0 = none yet */
     __u32 exec_frac_ns;       /* sub-us carry between charges (0..999) */
@@ -89,7 +90,7 @@ struct TaskMeta {
     __u32 _pad;
 };
 
-#define FAULT_DMISS 0
+#define FAULT_DMISS 0 /* TT path only; L2 deadlines are not judged in BPF */
 #define FAULT_BUDGET_EXCEED 1
 
 struct FaultEvent {

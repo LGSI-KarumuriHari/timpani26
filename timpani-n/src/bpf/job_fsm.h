@@ -167,29 +167,10 @@ static __always_inline int cbs_on_enqueue(struct CbsState* c,
     return CBS_ENQ_THROTTLE_ENTER;
 }
 
-/* Transitional L2 deadline check, kept from the scheduler before the
- * event-job work. Call when the task stops running: the interval misses if
- * that stop comes after t_act + deadline_us. It is judged from the kernel
- * activation, not from the Event arrival, and goes away when the node-side
- * deadline monitor takes over (DDR-008 D-20). For a task that was already
- * runnable when it was bound, t_act is the bind time. Returns 1 at most once
- * per execution interval (JOB_FLAG_DMISS). */
-static __always_inline int job_fsm_legacy_deadline_missed(struct TaskMeta* m,
-                                                          __u32 deadline_us,
-                                                          __u64 now)
-{
-    if (m->job_state != JOB_ACTIVE || deadline_us == 0)
-        return 0;
-    if (m->job_flags & JOB_FLAG_DMISS)
-        return 0;
-    if (now <= m->activation_ns + (__u64)deadline_us * CBS_NS_PER_US)
-        return 0;
-
-    m->job_flags |= JOB_FLAG_DMISS;
-    return 1;
-}
-
-/* Voluntary sleep. Returns 1 when an execution interval ended. */
+/* Voluntary sleep. Returns 1 when an execution interval ended. No deadline
+ * is judged here or anywhere else in BPF: the L2 deadline is arrival time +
+ * D and belongs to the node-side deadline monitor (DDR-008 D-20, SRS-008
+ * FR-B-024). */
 static __always_inline int job_fsm_on_quiescent(struct TaskMeta* m)
 {
     if (m->job_state != JOB_ACTIVE)

@@ -191,6 +191,67 @@ TEST(JobFsmTest, NoMitCheckOnShortSpacing)
     EXPECT_EQ(server.throttle_episodes, 0u);
 }
 
+// ---- No L2 deadline verdict in BPF (FR-B-024, DDR-008 D-20) ---------------
+
+// The L2 deadline is arrival time + D and is judged by the node-side deadline
+// monitor. The rules header keeps no deadline flag and sets none of the
+// retired bits. The check that used to run in the stopping op of the BPF
+// program is outside these host tests.
+#ifdef JOB_FLAG_DMISS
+#error "JOB_FLAG_DMISS is retired: BPF does not judge L2 deadlines (D-20)"
+#endif
+
+constexpr __u32 RETIRED_JOB_FLAG_BITS =
+    (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4);
+
+// An interval that stops and sleeps 45 ms after a 5 ms deadline ends like any
+// other: no flag is left behind and nothing is throttled.
+TEST(JobFsmTest, NoDeadlineVerdictOnSleep)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    server.deadline_us = 5000;
+    job_fsm_start_interval(&meta, &server, at(0));
+    job_fsm_on_running(&meta, at(1));
+
+    run_and_charge(&server, at(49), 500 * NS_PER_US);
+    const __u32 flags_after_late_stop = meta.job_flags;
+    const int ended = job_fsm_on_quiescent(&meta);
+
+    EXPECT_EQ(ended, 1);
+    EXPECT_EQ(flags_after_late_stop, 0u);
+    EXPECT_EQ(meta.job_flags, 0u);
+    EXPECT_EQ(server.throttle_episodes, 0u);
+}
+
+// Every rule that writes job_flags is driven once: carry-over, throttle
+// entry, promotion and a late sleep. None of them may set a retired bit.
+TEST(JobFsmTest, RulesNeverSetRetiredFlagBits)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    server.deadline_us = 5000;
+    __u32 seen_flags = 0;
+
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
+    job_fsm_on_quiescent(&meta);
+    seen_flags |= meta.job_flags;
+    job_fsm_start_interval(&meta, &server, at(10));  // carry-over
+    seen_flags |= meta.job_flags;
+    cbs_on_enqueue(&server, &meta);  // throttle entry
+    seen_flags |= meta.job_flags;
+    cbs_try_promote(&server, at(18));
+    job_fsm_on_promote(&meta, at(18));
+    run_and_charge(&server, at(40), 500 * NS_PER_US);  // late stop
+    seen_flags |= meta.job_flags;
+    job_fsm_on_quiescent(&meta);
+    seen_flags |= meta.job_flags;
+
+    EXPECT_EQ(seen_flags, JOB_FLAG_CARRYOVER | JOB_FLAG_THROTTLED);
+    EXPECT_EQ(seen_flags & RETIRED_JOB_FLAG_BITS, 0u);
+}
+
 // ---- Charging (FR-B-012) --------------------------------------------------
 
 TEST(CbsChargeTest, NanosecondCarry)
@@ -753,67 +814,4 @@ TEST(QueueOrderTest, StartIntervalWithoutServerStillStartsInterval)
 
     EXPECT_EQ(started, 1);
     EXPECT_EQ(meta.job_flags, 0u);
-}
-
-// ---- Transitional L2 deadline check (removed with DDR-008 D-20) -----------
-
-TEST(LegacyDeadlineTest, MissIsReportedOncePerInterval)
-{
-    constexpr __u32 DEADLINE_US = 5000;
-    TaskMeta meta = make_waiting_task();
-    job_fsm_on_runnable(&meta, at(0));
-
-    const int first = job_fsm_legacy_deadline_missed(&meta, DEADLINE_US, at(6));
-    const int again = job_fsm_legacy_deadline_missed(&meta, DEADLINE_US, at(7));
-
-    EXPECT_EQ(first, 1);
-    EXPECT_EQ(again, 0);
-    EXPECT_EQ(meta.job_flags, JOB_FLAG_DMISS);
-    EXPECT_EQ(meta.activation_ns, at(0));  // t_act is not cleared any more
-}
-
-TEST(LegacyDeadlineTest, StopAtExactDeadlineIsNotAMiss)
-{
-    constexpr __u32 DEADLINE_US = 5000;
-    TaskMeta meta = make_waiting_task();
-    job_fsm_on_runnable(&meta, at(0));
-
-    const int at_deadline =
-        job_fsm_legacy_deadline_missed(&meta, DEADLINE_US, at(5));
-    const int just_after =
-        job_fsm_legacy_deadline_missed(&meta, DEADLINE_US, at(5) + 1);
-
-    EXPECT_EQ(at_deadline, 0);
-    EXPECT_EQ(just_after, 1);
-}
-
-TEST(LegacyDeadlineTest, NextIntervalIsJudgedAgain)
-{
-    constexpr __u32 DEADLINE_US = 5000;
-    TaskMeta meta = make_waiting_task();
-    job_fsm_on_runnable(&meta, at(0));
-    job_fsm_legacy_deadline_missed(&meta, DEADLINE_US, at(6));
-    job_fsm_on_quiescent(&meta);
-    job_fsm_on_runnable(&meta, at(20));
-
-    const int in_time =
-        job_fsm_legacy_deadline_missed(&meta, DEADLINE_US, at(24));
-    const int late = job_fsm_legacy_deadline_missed(&meta, DEADLINE_US, at(26));
-
-    EXPECT_EQ(in_time, 0);
-    EXPECT_EQ(late, 1);
-}
-
-TEST(LegacyDeadlineTest, NoVerdictOutsideAnIntervalOrWithoutDeadline)
-{
-    TaskMeta waiting = make_waiting_task();
-    TaskMeta active = make_waiting_task();
-    job_fsm_on_runnable(&active, at(0));
-
-    const int outside = job_fsm_legacy_deadline_missed(&waiting, 5000, at(99));
-    const int no_deadline = job_fsm_legacy_deadline_missed(&active, 0, at(99));
-
-    EXPECT_EQ(outside, 0);
-    EXPECT_EQ(no_deadline, 0);
-    EXPECT_EQ(active.job_flags, 0u);
 }

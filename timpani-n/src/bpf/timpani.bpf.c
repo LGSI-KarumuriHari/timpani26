@@ -832,15 +832,9 @@ void BPF_PROG(stopping, struct task_struct* p, bool runnable)
             /* Rule 2: charge only. Running out of budget is not reported
              * here; the report belongs to the throttle entry in enqueue(),
              * so a task that uses its budget and then sleeps raises
-             * nothing. The window end is left untouched. */
+             * nothing. The window end is left untouched. No L2 deadline
+             * is judged here (DDR-008 D-20). */
             meta->budget_used_us += cbs_charge(cbs, now);
-
-            /* Transitional deadline check, once per execution interval */
-            if (job_fsm_legacy_deadline_missed(meta, cbs->deadline_us, now))
-                emit_l2_fault(meta, FAULT_DMISS,
-                              meta->activation_ns +
-                                  (__u64)cbs->deadline_us * CBS_NS_PER_US,
-                              now);
         }
     }
 
