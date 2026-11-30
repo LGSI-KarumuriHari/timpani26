@@ -183,7 +183,7 @@ TEST(JobFsmTest, NoMitCheckOnShortSpacing)
     job_fsm_on_quiescent(&meta);
 
     job_fsm_start_interval(&meta, &server, at(1));
-    const int verdict = cbs_on_enqueue(&server, &meta, at(1));
+    const int verdict = cbs_on_enqueue(&server, &meta);
 
     EXPECT_EQ(meta.job_state, JOB_ACTIVE);
     EXPECT_EQ(meta.job_flags, JOB_FLAG_CARRYOVER);
@@ -279,7 +279,7 @@ TEST(CbsWindowTest, ConformingActivationAlwaysRefills)
     TaskMeta meta = make_waiting_task();
 
     const int refilled = cbs_on_activation(&server, at(34));
-    const int verdict = cbs_on_enqueue(&server, &meta, at(34));
+    const int verdict = cbs_on_enqueue(&server, &meta);
 
     EXPECT_EQ(refilled, 1);
     EXPECT_EQ(server.remaining_us, BUDGET_US);
@@ -370,7 +370,7 @@ TEST(CbsWindowTest, AfterViolationWindowShiftsThenRecoversWithSlack)
 
     // J2 at 15 ms: window [0, 18) still open, no budget -> throttled.
     job_fsm_start_interval(&meta, &server, at(15));
-    const int j2_verdict = cbs_on_enqueue(&server, &meta, at(15));
+    const int j2_verdict = cbs_on_enqueue(&server, &meta);
     const int promoted_early = cbs_try_promote(&server, at(17));
     const int promoted = cbs_try_promote(&server, at(18));
     const __u64 shifted_window_end_ns = server.replenish_at_ns;
@@ -379,7 +379,7 @@ TEST(CbsWindowTest, AfterViolationWindowShiftsThenRecoversWithSlack)
 
     // J3 at 33 ms: inside [18, 36), carries the remaining 0.5 ms over.
     job_fsm_start_interval(&meta, &server, at(33));
-    const int j3_verdict = cbs_on_enqueue(&server, &meta, at(33));
+    const int j3_verdict = cbs_on_enqueue(&server, &meta);
     const __u32 j3_flags = meta.job_flags;
     run_and_charge(&server, at(33), 400 * NS_PER_US);
     job_fsm_on_quiescent(&meta);
@@ -467,10 +467,10 @@ TEST(CbsWindowTest, ConsumptionPerWindowBounded)
     int window = 0;
 
     for (__u64 t = at(0); t < at(0) + WINDOWS * PERIOD_NS; t += STEP_NS) {
-        const __u64 window_end_before_ns = server.replenish_at_ns;
-        if (cbs_on_enqueue(&server, &meta, t) != CBS_ENQ_READY)
-            continue;  // throttled until the window ends
-        if (server.replenish_at_ns != window_end_before_ns) {
+        if (cbs_on_enqueue(&server, &meta) != CBS_ENQ_READY) {
+            // Throttled: only the promotion scan of dispatch refills.
+            if (!cbs_try_promote(&server, t))
+                continue;
             window++;
             ASSERT_LT(window, WINDOWS);
             window_start_ns[window] = t;
@@ -500,13 +500,13 @@ TEST(CbsWindowTest, AfterViolationWithoutSlackEachJobWaitsForWindowEnd)
     run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
     job_fsm_on_quiescent(&meta);
     job_fsm_start_interval(&meta, &server, at(15));
-    cbs_on_enqueue(&server, &meta, at(15));
+    cbs_on_enqueue(&server, &meta);
     cbs_try_promote(&server, at(18));
     run_and_charge(&server, at(18), BUDGET_US * NS_PER_US);
     job_fsm_on_quiescent(&meta);
 
     job_fsm_start_interval(&meta, &server, at(33));
-    const int j3_verdict = cbs_on_enqueue(&server, &meta, at(33));
+    const int j3_verdict = cbs_on_enqueue(&server, &meta);
     const __u32 j3_flags = meta.job_flags;
     const int promoted_early = cbs_try_promote(&server, at(36) - 1);
     const int promoted = cbs_try_promote(&server, at(36));
@@ -544,7 +544,7 @@ TEST(CbsThrottleTest, ExactBudgetStillRunnableThrottles)
     job_fsm_start_interval(&meta, &server, at(0));
     run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
 
-    const int verdict = cbs_on_enqueue(&server, &meta, at(2));
+    const int verdict = cbs_on_enqueue(&server, &meta);
 
     EXPECT_EQ(verdict, CBS_ENQ_THROTTLE_ENTER);
     EXPECT_EQ(server.throttled, 1u);
@@ -558,9 +558,9 @@ TEST(CbsThrottleTest, ThrottleTransitionOnce)
     CbsState server = make_server();
     job_fsm_start_interval(&meta, &server, at(0));
     run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
-    cbs_on_enqueue(&server, &meta, at(2));
+    cbs_on_enqueue(&server, &meta);
 
-    const int verdict = cbs_on_enqueue(&server, &meta, at(3));  // same episode
+    const int verdict = cbs_on_enqueue(&server, &meta);  // same episode
 
     EXPECT_EQ(verdict, CBS_ENQ_THROTTLE_STAY);
     EXPECT_EQ(server.throttle_episodes, 1u);
@@ -574,10 +574,10 @@ TEST(CbsThrottleTest, EnqueueWithBudgetClearsThrottledFlag)
     server.remaining_us = 300;
     server.throttled = 1;  // stale: budget is available
 
-    const int ready = cbs_on_enqueue(&server, &meta, at(5));
+    const int ready = cbs_on_enqueue(&server, &meta);
     const __u32 throttled_when_ready = server.throttled;
     server.remaining_us = 0;
-    const int exhausted = cbs_on_enqueue(&server, &meta, at(6));
+    const int exhausted = cbs_on_enqueue(&server, &meta);
 
     EXPECT_EQ(ready, CBS_ENQ_READY);
     EXPECT_EQ(throttled_when_ready, 0u);
@@ -585,43 +585,45 @@ TEST(CbsThrottleTest, EnqueueWithBudgetClearsThrottledFlag)
     EXPECT_EQ(server.throttle_episodes, 1u);
 }
 
-// A task that ran past its window end (for example alone on its CPU) and is
-// then requeued has nothing to wait for: rule 3 applies at enqueue.
-TEST(CbsThrottleTest, EnqueueAfterWindowEndPromotesInPlace)
+// Rules 2 and 3: a server that is out of budget and still runnable is
+// throttled even when its window has already ended. Enqueue never refills;
+// the refill belongs to the promotion scan of dispatch (FR-B-014(b)).
+TEST(CbsThrottleTest, EnqueueAfterWindowEndThrottlesUntilPromotion)
 {
     TaskMeta meta = make_waiting_task();
     CbsState server = make_server();
     job_fsm_start_interval(&meta, &server, at(0));
     run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
 
-    const int verdict = cbs_on_enqueue(&server, &meta, at(19));
+    const int verdict = cbs_on_enqueue(&server, &meta);  // at 19 ms
 
-    EXPECT_EQ(verdict, CBS_ENQ_READY);
-    EXPECT_EQ(server.remaining_us, BUDGET_US);
-    EXPECT_EQ(server.replenish_at_ns, at(19) + PERIOD_NS);
-    EXPECT_EQ(server.throttle_episodes, 0u);
-    EXPECT_EQ(meta.job_flags & JOB_FLAG_THROTTLED, 0u);
-    EXPECT_EQ(meta.queue_key_ns, at(19));  // behind the waiting tasks
+    EXPECT_EQ(verdict, CBS_ENQ_THROTTLE_ENTER);
+    EXPECT_EQ(server.remaining_us, 0u);
+    EXPECT_EQ(server.replenish_at_ns, at(0) + PERIOD_NS);  // window kept
+    EXPECT_EQ(server.throttled, 1u);
+    EXPECT_EQ(server.throttle_episodes, 1u);
+    EXPECT_EQ(meta.job_flags & JOB_FLAG_THROTTLED, JOB_FLAG_THROTTLED);
+    EXPECT_EQ(meta.queue_key_ns, at(0));  // rank changes at promotion only
 }
 
-TEST(CbsThrottleTest, EnqueueAtWindowEndPromotesOneNanosecondEarlierThrottles)
+TEST(CbsThrottleTest, PromotionAfterLateEnqueueOpensWindowFromPromotionTime)
 {
-    TaskMeta early_meta = make_waiting_task();
-    CbsState early = make_server();
-    job_fsm_start_interval(&early_meta, &early, at(0));
-    run_and_charge(&early, at(0), BUDGET_US * NS_PER_US);
-    TaskMeta on_time_meta = make_waiting_task();
-    CbsState on_time = make_server();
-    job_fsm_start_interval(&on_time_meta, &on_time, at(0));
-    run_and_charge(&on_time, at(0), BUDGET_US * NS_PER_US);
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
+    cbs_on_enqueue(&server, &meta);  // at 19 ms: throttled, window over
 
-    const int before_end = cbs_on_enqueue(&early, &early_meta, at(18) - 1);
-    const int at_end = cbs_on_enqueue(&on_time, &on_time_meta, at(18));
+    const int promoted = cbs_try_promote(&server, at_us(19200));
+    job_fsm_on_promote(&meta, at_us(19200));
+    const int verdict = cbs_on_enqueue(&server, &meta);
 
-    EXPECT_EQ(before_end, CBS_ENQ_THROTTLE_ENTER);
-    EXPECT_EQ(early.replenish_at_ns, at(0) + PERIOD_NS);
-    EXPECT_EQ(at_end, CBS_ENQ_READY);
-    EXPECT_EQ(on_time.replenish_at_ns, at(18) + PERIOD_NS);
+    EXPECT_EQ(promoted, 1);
+    EXPECT_EQ(server.remaining_us, BUDGET_US);
+    EXPECT_EQ(server.replenish_at_ns, at_us(19200) + PERIOD_NS);
+    EXPECT_EQ(verdict, CBS_ENQ_READY);
+    EXPECT_EQ(server.throttle_episodes, 1u);
+    EXPECT_EQ(meta.queue_key_ns, at_us(19200));  // behind the waiting tasks
 }
 
 TEST(CbsThrottleTest, EnqueueWithBudgetAfterWindowEndDoesNotRefill)
@@ -631,7 +633,7 @@ TEST(CbsThrottleTest, EnqueueWithBudgetAfterWindowEndDoesNotRefill)
     job_fsm_start_interval(&meta, &server, at(0));
     run_and_charge(&server, at(0), 500 * NS_PER_US);
 
-    const int verdict = cbs_on_enqueue(&server, &meta, at(30));  // rule 4
+    const int verdict = cbs_on_enqueue(&server, &meta);  // rule 4
 
     EXPECT_EQ(verdict, CBS_ENQ_READY);
     EXPECT_EQ(server.remaining_us, BUDGET_US - 500);
@@ -644,7 +646,7 @@ TEST(CbsThrottleTest, ZeroBudgetServerIsNeverReady)
     CbsState server = make_server();
     server.budget_us = 0;
 
-    const int verdict = cbs_on_enqueue(&server, &meta, at(5));
+    const int verdict = cbs_on_enqueue(&server, &meta);
 
     EXPECT_NE(verdict, CBS_ENQ_READY);
     EXPECT_EQ(server.remaining_us, 0u);
@@ -656,11 +658,11 @@ TEST(CbsThrottleTest, NewEpisodeAfterPromotionIsCountedAgain)
     CbsState server = make_server();
     job_fsm_start_interval(&meta, &server, at(0));
     run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
-    cbs_on_enqueue(&server, &meta, at(2));
+    cbs_on_enqueue(&server, &meta);
     cbs_try_promote(&server, at(18));
     run_and_charge(&server, at(18), BUDGET_US * NS_PER_US);
 
-    const int verdict = cbs_on_enqueue(&server, &meta, at(20));
+    const int verdict = cbs_on_enqueue(&server, &meta);
 
     EXPECT_EQ(verdict, CBS_ENQ_THROTTLE_ENTER);
     EXPECT_EQ(server.throttle_episodes, 2u);
@@ -675,7 +677,7 @@ TEST(CbsThrottleTest, WakeWithoutEligibleRefillThrottles)
     job_fsm_on_quiescent(&meta);
 
     job_fsm_start_interval(&meta, &server, at(10));  // window [0, 18) open
-    const int verdict = cbs_on_enqueue(&server, &meta, at(10));
+    const int verdict = cbs_on_enqueue(&server, &meta);
 
     EXPECT_EQ(verdict, CBS_ENQ_THROTTLE_ENTER);
     EXPECT_EQ(server.replenish_at_ns, at(0) + PERIOD_NS);  // window kept
@@ -691,7 +693,7 @@ TEST(CbsThrottleTest, WakeWithEligibleRefillDoesNotThrottle)
     job_fsm_on_quiescent(&meta);
 
     job_fsm_start_interval(&meta, &server, at(18));
-    const int verdict = cbs_on_enqueue(&server, &meta, at(18));
+    const int verdict = cbs_on_enqueue(&server, &meta);
 
     EXPECT_EQ(verdict, CBS_ENQ_READY);
     EXPECT_EQ(server.throttled, 0u);
@@ -708,7 +710,7 @@ TEST(CbsThrottleTest, WakeWithRemainingBudgetInsideWindowDoesNotThrottle)
     job_fsm_on_quiescent(&meta);
 
     job_fsm_start_interval(&meta, &server, at(10));
-    const int verdict = cbs_on_enqueue(&server, &meta, at(10));
+    const int verdict = cbs_on_enqueue(&server, &meta);
 
     EXPECT_EQ(verdict, CBS_ENQ_READY);
     EXPECT_EQ(meta.job_flags, JOB_FLAG_CARRYOVER);

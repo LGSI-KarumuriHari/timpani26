@@ -198,13 +198,18 @@ static __always_inline __u64 cbs_key_from_meta(const struct TaskMeta* meta)
 
 /* CBS budget rules live in job_fsm.h (activation-based replenishment
  * window). BPF refills the budget only at an activation (runnable) and at a
- * promotion (promotion scan, or enqueue when the window is already over).
+ * promotion (promotion scan of dispatch). Enqueue never refills.
  * User space writes the server state only when it registers the task.
  *
- * Known limit: a task that is alone on its CPU is kept running by the kernel
- * without going through enqueue(), so it is neither throttled nor reported
- * while it overruns. Enforcing that case needs SCX_OPS_ENQ_LAST together
- * with the backup replenisher. */
+ * Known limits, until the per-CPU ordered queues of LLD-008 4.2 and 4.4:
+ * - A task that is alone on its CPU is kept running by the kernel without
+ *   going through enqueue(), so it is neither throttled nor reported while
+ *   it overruns. Enforcing that case needs SCX_OPS_ENQ_LAST together with
+ *   the backup replenisher.
+ * - DSQ_THROTTLED is one FIFO queue for the node and the promotion scan
+ *   looks at PROMOTE_BUDGET entries. With more throttled servers than that
+ *   on a node, a server whose window has ended can wait behind servers
+ *   that are not due yet. */
 
 static __always_inline void emit_l2_fault(const struct TaskMeta* meta,
                                           __u8 fault_type,
@@ -717,16 +722,15 @@ void BPF_PROG(enqueue, struct task_struct* p, u64 enq_flags)
         struct CbsState* cbs = lookup_cbs(key, bank);
         if (cbs) {
             /* Rule 2: a server without budget that is still runnable
-             * waits in DSQ_THROTTLED for its window end; BUDGET_EXCEED is
-             * reported once per throttle episode. If the window is already
-             * over, the server is refilled here and stays ready. */
-            __u64 now = bpf_ktime_get_ns();
-            int verdict = cbs_on_enqueue(cbs, meta, now);
+             * waits in DSQ_THROTTLED; BUDGET_EXCEED is reported once per
+             * throttle episode. No refill here, also when the window is
+             * already over: the next promotion scan refills it (rule 3). */
+            int verdict = cbs_on_enqueue(cbs, meta);
 
             if (verdict != CBS_ENQ_READY) {
                 if (verdict == CBS_ENQ_THROTTLE_ENTER)
                     emit_l2_fault(meta, FAULT_BUDGET_EXCEED,
-                                  cbs->replenish_at_ns, now);
+                                  cbs->replenish_at_ns, bpf_ktime_get_ns());
                 scx_bpf_dispatch(p, DSQ_THROTTLED, SCX_SLICE_DFL,
                                  cbs_flags);
             } else {

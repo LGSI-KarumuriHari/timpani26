@@ -18,11 +18,11 @@
  *   1. Activation: refill and open a window from t_act if the previous window
  *      has ended (within CBS_ACT_TOL_US), otherwise keep both.
  *   2. Charging saturates remaining_us at 0. A server with no budget that is
- *      still runnable is throttled at enqueue; exhausting the budget and then
- *      sleeping starts no throttle episode.
- *   3. Promotion: a server without budget is refilled once
- *      now >= replenish_at_ns and its new window starts at now. That happens
- *      in the promotion scan, or at enqueue if the window is already over.
+ *      still runnable is throttled at enqueue and keeps its window end;
+ *      exhausting the budget and then sleeping starts no throttle episode.
+ *   3. Promotion: a throttled server is refilled once now >= replenish_at_ns
+ *      and its new window starts at now. That happens only in the promotion
+ *      scan of dispatch, never at enqueue (SRS-008 FR-B-014(b)).
  *   4. An active, not throttled server is never refilled, even after its
  *      window end has passed.
  */
@@ -147,16 +147,12 @@ static __always_inline void job_fsm_on_promote(struct TaskMeta* m, __u64 now)
 
 /* Rule 2, enforcement part. Call when the task is about to be queued.
  * Returns CBS_ENQ_*; CBS_ENQ_THROTTLE_ENTER is returned once per throttle
- * episode. A server that is out of budget when its window has already ended
- * has nothing to wait for: rule 3 is applied on the spot and the task is
- * ready. That is not a throttle episode. */
+ * episode. Nothing is refilled here, also when the window has already
+ * ended: the task goes to the throttled queue and the next promotion scan
+ * refills it (rule 3). */
 static __always_inline int cbs_on_enqueue(struct CbsState* c,
-                                          struct TaskMeta* m, __u64 now)
+                                          struct TaskMeta* m)
 {
-    if (c->remaining_us == 0 && now >= c->replenish_at_ns &&
-        cbs_try_promote(c, now))
-        job_fsm_on_promote(m, now);
-
     if (c->remaining_us != 0) {
         c->throttled = 0;
         return CBS_ENQ_READY;
