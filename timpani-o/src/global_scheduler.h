@@ -204,44 +204,52 @@ public:
 
 private:
     // ── Step 2: CPU assignment ──
-    bool assign_cpus(const std::string& node_id,
-                     std::vector<ClassifiedTask>& tt_tasks,
-                     std::vector<ClassifiedTask>& cbs_tasks,
-                     std::map<int, PerCpuSchedule>& cpu_schedules);
+  bool assign_cpus(const std::string& node_id,
+                   std::vector<ClassifiedTask>& tt_tasks,
+                   std::vector<ClassifiedTask>& cbs_tasks,
+                   std::map<int, PerCpuSchedule>& cpu_schedules,
+                   InfeasibleError& error);
 
-    // ── Step 3: TT slot placement (per CPU) ──
-    bool place_tt_slots(int cpu,
-                        const std::vector<ClassifiedTask>& tt_tasks,
-                        uint64_t hyperperiod_us,
-                        PerCpuSchedule& schedule,
-                        InfeasibleError& error);
+  /**
+   * @brief Checks whether a TT workload fits on a candidate CPU.
+   *
+   * Verifies utilization bound (U_tt + U_cbs + U_OVERHEAD <= U_BOUND),
+   * harmonic period constraint across all TT tasks on the CPU, slot
+   * capacity, and deadline-feasible TT slot placement.
+   */
+  bool can_fit_tt_workload_on_cpu(
+      int cpu, const std::vector<ClassifiedTask>& existing_cpu_tt,
+      const std::vector<ClassifiedTask>& workload_tasks, double current_u_tt,
+      double current_u_cbs, double workload_util, InfeasibleError& error);
 
-    // ── Step 4-A: Gap extraction ──
-    static std::vector<GapInterval> compute_gaps(
-        const std::vector<TtSlotPlacement>& slots,
-        uint64_t hyperperiod_us);
+  // ── Step 3: TT slot placement (per CPU) ──
+  bool place_tt_slots(int cpu, const std::vector<ClassifiedTask>& tt_tasks,
+                      uint64_t hyperperiod_us, PerCpuSchedule& schedule,
+                      InfeasibleError& error);
 
-    // ── Step 4-B/C/D: CBS budget allocation (per CPU) ──
-    bool allocate_cbs_budgets(int cpu,
-                              const std::vector<ClassifiedTask>& cbs_tasks,
-                              double u_tt,
-                              const std::vector<GapInterval>& gaps,
-                              PerCpuSchedule& schedule,
-                              InfeasibleError& error);
+  // ── Step 4-A: Gap extraction ──
+  static std::vector<GapInterval> compute_gaps(
+      const std::vector<TtSlotPlacement>& slots, uint64_t hyperperiod_us);
 
-    // ── Step 5: Build protobuf table ──
-    timpani::node::v1::HierarchicalScheduleTable build_table(
-        const std::string& node_id,
-        const std::map<int, PerCpuSchedule>& cpu_schedules,
-        uint64_t hyperperiod_us);
+  // ── Step 4-B/C/D: CBS budget allocation (per CPU) ──
+  bool allocate_cbs_budgets(int cpu,
+                            const std::vector<ClassifiedTask>& cbs_tasks,
+                            double u_tt, const std::vector<GapInterval>& gaps,
+                            PerCpuSchedule& schedule, InfeasibleError& error);
 
-    // ── Math utilities ──
-    static uint64_t gcd(uint64_t a, uint64_t b);
-    static uint64_t lcm(uint64_t a, uint64_t b);
-    static uint64_t calculate_hyperperiod(const std::vector<uint64_t>& periods);
-    static bool     validate_harmonic(const std::vector<uint64_t>& periods);
+  // ── Step 5: Build protobuf table ──
+  timpani::node::v1::HierarchicalScheduleTable build_table(
+      const std::string& node_id,
+      const std::map<int, PerCpuSchedule>& cpu_schedules,
+      uint64_t hyperperiod_us);
 
-    std::shared_ptr<NodeConfigManager> node_config_manager_;
+  // ── Math utilities ──
+  static uint64_t gcd(uint64_t a, uint64_t b);
+  static uint64_t lcm(uint64_t a, uint64_t b);
+  static uint64_t calculate_hyperperiod(const std::vector<uint64_t>& periods);
+  static bool validate_harmonic(const std::vector<uint64_t>& periods);
+
+  std::shared_ptr<NodeConfigManager> node_config_manager_;
 };
 
 #endif // GLOBAL_SCHEDULER_H

@@ -4,7 +4,10 @@
  */
 
 #include <gtest/gtest.h>
+
+#include <map>
 #include <memory>
+#include <set>
 #include <variant>
 #include <vector>
 
@@ -121,13 +124,19 @@ TEST_F(GlobalSchedulerTest, EmptyTasksReturnsEmptyTable) {
 
 TEST_F(GlobalSchedulerTest, UnconfiguredNodeFallsBackToDefaultCpus) {
     // Without calling SetAvailableCpus(), GlobalScheduler falls back to [2, 3].
+    // Compatible TT workloads pack onto the highest available CPU (CPU 3).
     std::vector<ClassifiedTask> tasks = {
         MakeTtTask("wl_a", "task_a", 10000, 2000, 5000),
         MakeTtTask("wl_b", "task_b", 10000, 2000, 5000),
     };
     auto result = scheduler_->generate_schedule("unconfigured_node", tasks);
     ASSERT_TRUE(IsSuccess(result));
-    EXPECT_EQ(GetTable(result).partitions_size(), 2);
+    const auto& table = GetTable(result);
+    ASSERT_EQ(table.partitions_size(), 1);
+    ASSERT_EQ(table.partitions(0).cpuset().cpus_size(), 1);
+    EXPECT_EQ(table.partitions(0).cpuset().cpus(0), 3u);
+    ASSERT_EQ(table.partitions(0).layers_size(), 1);
+    EXPECT_EQ(table.partitions(0).layers(0).tt_slots_size(), 2);
 }
 
 // ─── 2. Harmonic Period Validation ──────────────────────────────────────────
@@ -216,10 +225,45 @@ TEST_F(GlobalSchedulerTest, DmOrderingShorterDeadlineFirst) {
     EXPECT_EQ(layer.tt_slots(1).offset_us(), 2000u);
 }
 
+TEST_F(GlobalSchedulerTest, TtSlotConflictWhenDeadlineTightRejected)
+{
+    SetAvailableCpus("node1", {2});
+    // Single CPU: U_tt = 0.15 + 0.15 = 0.30 <= 0.78, but wl_2 (D=5ms) cannot
+    // fit after wl_1 (C=3ms) -> 3ms + 3ms = 6ms > 5ms.
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_1", "t1", 20000, 3000, 4000),
+        MakeTtTask("wl_2", "t2", 20000, 3000, 5000),
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_FALSE(IsSuccess(result));
+    EXPECT_EQ(GetError(result).reason, InfeasibleReason::TtSlotConflict);
+    EXPECT_EQ(GetError(result).cpu, 2);
+}
 
-// TtSlotConflictWhenDeadlineTightRejected will be added after #69 fix 
+TEST_F(GlobalSchedulerTest, MultipleTtWorkloadsWithinDeadlinesNoSlotConflict)
+{
+    SetAvailableCpus("node1", {2});
+    // Single CPU: three TT workloads pack cleanly in DM order [0,2ms),
+    // [2ms,4ms), [4ms,6ms).
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_c", "tc", 20000, 2000, 8000),
+        MakeTtTask("wl_a", "ta", 20000, 2000, 4000),
+        MakeTtTask("wl_b", "tb", 20000, 2000, 6000),
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_TRUE(IsSuccess(result));
 
-// MultipleTtWorkloadsWithinDeadlinesNoSlotConflict will be added after #69 fix 
+    const auto& table = GetTable(result);
+    ASSERT_EQ(table.partitions_size(), 1);
+    const auto& layer = table.partitions(0).layers(0);
+    ASSERT_EQ(layer.tt_slots_size(), 3);
+    EXPECT_EQ(layer.tt_slots(0).task_id(), "ta");
+    EXPECT_EQ(layer.tt_slots(0).offset_us(), 0u);
+    EXPECT_EQ(layer.tt_slots(1).task_id(), "tb");
+    EXPECT_EQ(layer.tt_slots(1).offset_us(), 2000u);
+    EXPECT_EQ(layer.tt_slots(2).task_id(), "tc");
+    EXPECT_EQ(layer.tt_slots(2).offset_us(), 4000u);
+}
 
 // ─── 4. Gap Extraction & CBS Allocation ─────────────────────────────────────
 
@@ -390,13 +434,63 @@ TEST_F(GlobalSchedulerTest, SingleCpuCbsOnlyAboveBoundRejected) {
 
 TEST_F(GlobalSchedulerTest, MultiCpuTtDifferentPeriodsUnrollAcrossGlobalHyperperiod) {
     SetAvailableCpus("node1", {2, 3});
-    // Reproduction case for multi-CPU TT under-scheduling bug (#61):
-    // Workload 1: tt_task1 on CPU 2 (period=20ms, wcet=10ms, deadline=18ms) -> U_tt=0.50 <= 0.78
-    // Workload 2: tt_task2 on CPU 3 (period=40ms, wcet=2ms,  deadline=4ms)  -> U_tt=0.05 <= 0.78
-    // Global hyperperiod = LCM(20ms, 40ms) = 40ms
+    // Workload 1: tt_task1 (period=20ms, wcet=10ms, deadline=18ms) -> U_tt=0.50
+    // Workload 2: tt_task2 (period=40ms, wcet=2ms,  deadline=4ms)  -> U_tt=0.05
+    // Both are harmonic and fit on CPU 3 (0.55 <= 0.78); DM places tt_task2 at
+    // 0us and tt_task1 at 2000us and 20000us across hyperperiod 40ms.
     std::vector<ClassifiedTask> tasks = {
         MakeTtTask("fcw_producer_tt",  "tt_task1", 20000, 10000, 18000),
         MakeTtTask("fcw_producer_tt2", "tt_task2", 40000,  2000,  4000),
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_TRUE(IsSuccess(result));
+
+    const auto& table = GetTable(result);
+    EXPECT_EQ(table.hyperperiod_us(), 40000u);
+    ASSERT_EQ(table.partitions_size(), 1);
+
+    const auto& part = table.partitions(0);
+    ASSERT_GT(part.cpuset().cpus_size(), 0);
+    EXPECT_EQ(part.cpuset().cpus(0), 3u);
+
+    int total_tt = 0;
+    std::vector<uint32_t> task1_offsets;
+    std::vector<uint32_t> task2_offsets;
+
+    for (int l = 0; l < part.layers_size(); ++l) {
+        const auto& layer = part.layers(l);
+        for (int s = 0; s < layer.tt_slots_size(); ++s) {
+            const auto& slot = layer.tt_slots(s);
+            total_tt++;
+            if (slot.task_id() == "tt_task1") {
+                task1_offsets.push_back(slot.offset_us());
+                EXPECT_EQ(slot.duration_us(), 10000u);
+            } else if (slot.task_id() == "tt_task2") {
+                task2_offsets.push_back(slot.offset_us());
+                EXPECT_EQ(slot.duration_us(), 2000u);
+            }
+        }
+    }
+
+    EXPECT_EQ(total_tt, 3);
+    ASSERT_EQ(task1_offsets.size(), 2u);
+    EXPECT_EQ(task1_offsets[0], 2000u);
+    EXPECT_EQ(task1_offsets[1], 20000u);
+
+    ASSERT_EQ(task2_offsets.size(), 1u);
+    EXPECT_EQ(task2_offsets[0], 0u);
+}
+
+TEST_F(GlobalSchedulerTest,
+       MultiCpuTtDifferentPeriodsOnSeparateCpusUnrollAcrossGlobalHyperperiod)
+{
+    SetAvailableCpus("node1", {2, 3});
+    // Each workload has U=0.50 so they cannot pack onto one CPU (1.00 > 0.78).
+    // fcw_producer_tt lands on CPU 3 and fcw_producer_tt2 lands on CPU 2,
+    // both unrolling across global hyperperiod = LCM(20ms, 40ms) = 40ms.
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("fcw_producer_tt", "tt_task1", 20000, 10000, 18000),
+        MakeTtTask("fcw_producer_tt2", "tt_task2", 40000, 20000, 20000),
     };
     auto result = scheduler_->generate_schedule("node1", tasks);
     ASSERT_TRUE(IsSuccess(result));
@@ -419,37 +513,42 @@ TEST_F(GlobalSchedulerTest, MultiCpuTtDifferentPeriodsUnrollAcrossGlobalHyperper
             for (int s = 0; s < layer.tt_slots_size(); ++s) {
                 const auto& slot = layer.tt_slots(s);
                 total_tt++;
-                if (cpu == 2) {
-                    cpu2_offsets.push_back(slot.offset_us());
+                if (cpu == 3) {
+                    cpu3_offsets.push_back(slot.offset_us());
                     EXPECT_EQ(slot.task_id(), "tt_task1");
                     EXPECT_EQ(slot.duration_us(), 10000u);
-                } else if (cpu == 3) {
-                    cpu3_offsets.push_back(slot.offset_us());
+                } else if (cpu == 2) {
+                    cpu2_offsets.push_back(slot.offset_us());
                     EXPECT_EQ(slot.task_id(), "tt_task2");
-                    EXPECT_EQ(slot.duration_us(), 2000u);
+                    EXPECT_EQ(slot.duration_us(), 20000u);
                 }
             }
         }
     }
 
     EXPECT_EQ(total_tt, 3);
-    ASSERT_EQ(cpu2_offsets.size(), 2u);
-    EXPECT_EQ(cpu2_offsets[0], 0u);
-    EXPECT_EQ(cpu2_offsets[1], 20000u);
-
-    ASSERT_EQ(cpu3_offsets.size(), 1u);
+    ASSERT_EQ(cpu3_offsets.size(), 2u);
     EXPECT_EQ(cpu3_offsets[0], 0u);
+    EXPECT_EQ(cpu3_offsets[1], 20000u);
+
+    ASSERT_EQ(cpu2_offsets.size(), 1u);
+    EXPECT_EQ(cpu2_offsets[0], 0u);
 }
 
-TEST_F(GlobalSchedulerTest, MultiCpuMultipleTtWorkloadsGetSeparateCpus) {
+TEST_F(GlobalSchedulerTest, MultiCpuCompatibleTtWorkloadsPackOntoFirstCpu)
+{
     SetAvailableCpus("node1", {2, 3});
+    // Both workloads (U=0.20 each) fit onto the highest available CPU (CPU 3).
     std::vector<ClassifiedTask> tasks = {
         MakeTtTask("wl_a", "task_a", 10000, 2000, 5000),
         MakeTtTask("wl_b", "task_b", 10000, 2000, 5000),
     };
     auto result = scheduler_->generate_schedule("node1", tasks);
     ASSERT_TRUE(IsSuccess(result));
-    EXPECT_EQ(GetTable(result).partitions_size(), 2);
+    const auto& table = GetTable(result);
+    ASSERT_EQ(table.partitions_size(), 1);
+    EXPECT_EQ(table.partitions(0).cpuset().cpus(0), 3u);
+    EXPECT_EQ(table.partitions(0).layers(0).tt_slots_size(), 2);
 }
 
 TEST_F(GlobalSchedulerTest, MultiCpuThreeCpusThreeWorkloadsAtExactBoundAccepted) {
@@ -467,7 +566,8 @@ TEST_F(GlobalSchedulerTest, MultiCpuThreeCpusThreeWorkloadsAtExactBoundAccepted)
 
 TEST_F(GlobalSchedulerTest, MultiCpuOneCpuOverloadedRejectsSchedule) {
     SetAvailableCpus("node1", {2, 3});
-    // wl_1 on CPU 2 (U=0.50, valid), wl_2 on CPU 3 (U=0.80 > 0.78, invalid)
+    // wl_1 fits on CPU 3 (U=0.50); wl_2 (U=0.80 > 0.78) fits neither CPU 3 nor
+    // CPU 2.
     std::vector<ClassifiedTask> tasks = {
         MakeTtTask("wl_1", "tt_1", 20000, 10000, 20000),
         MakeTtTask("wl_2", "tt_2", 20000, 16000, 20000),
@@ -475,17 +575,20 @@ TEST_F(GlobalSchedulerTest, MultiCpuOneCpuOverloadedRejectsSchedule) {
     auto result = scheduler_->generate_schedule("node1", tasks);
     ASSERT_FALSE(IsSuccess(result));
     EXPECT_EQ(GetError(result).reason, InfeasibleReason::UtilizationExceeded);
-    EXPECT_EQ(GetError(result).cpu, 3);
+    EXPECT_EQ(GetError(result).cpu, -1);
 }
 
 TEST_F(GlobalSchedulerTest, MultiCpuCombinedTtAndCbsAtExactBoundAccepted) {
     SetAvailableCpus("node1", {2, 3});
-    // Fill CPU 3 with tt_other (U=0.78) so CBS is forced onto CPU 2:
-    // CPU 2: tt_main (U=0.50), cbs_task (U=0.28) -> sum = 0.50 + 0.28 + 0.02 = 0.80 == U_BOUND
+    // Fill CPU 3 with tt_main (U=0.50) and CPU 2 with tt_other (U=0.78) so CBS
+    // is forced onto CPU 3: CPU 3: tt_main (U=0.50), cbs_task (U=0.28) -> sum =
+    // 0.50 + 0.28 + 0.02 = 0.80 == U_BOUND
     std::vector<ClassifiedTask> tasks = {
-        MakeTtTask("wl_tt2", "tt_main", 20000, 10000, 20000),   // CPU 2 (U=0.50)
-        MakeTtTask("wl_tt3", "tt_other", 50000, 39000, 50000),  // CPU 3 (U=0.78)
-        MakeCbsTask("wl_cbs", "cbs_28", 10000, 2800, 10000),    // Must go to CPU 2 (0.28 <= 0.28)
+        MakeTtTask("wl_tt2", "tt_main", 20000, 10000, 20000),  // CPU 3 (U=0.50)
+        MakeTtTask("wl_tt3", "tt_other", 50000, 39000,
+                   50000),  // CPU 2 (U=0.78)
+        MakeCbsTask("wl_cbs", "cbs_28", 10000, 2800,
+                    10000),  // Must go to CPU 3 (0.28 <= 0.28)
     };
     auto result = scheduler_->generate_schedule("node1", tasks);
     ASSERT_TRUE(IsSuccess(result));
@@ -493,12 +596,14 @@ TEST_F(GlobalSchedulerTest, MultiCpuCombinedTtAndCbsAtExactBoundAccepted) {
 
 TEST_F(GlobalSchedulerTest, MultiCpuCombinedTtAndCbsAboveBoundRejected) {
     SetAvailableCpus("node1", {2, 3});
-    // Fill CPU 3 with tt_other (U=0.78) so CBS cannot fit on CPU 3.
-    // On CPU 2: tt_main (U=0.50), cbs_task (U=0.29) -> 0.81 > U_BOUND
+    // Fill CPU 3 with tt_main (U=0.50) and CPU 2 with tt_other (U=0.78).
+    // On CPU 3: tt_main (U=0.50), cbs_task (U=0.29) -> 0.81 > U_BOUND
     std::vector<ClassifiedTask> tasks = {
-        MakeTtTask("wl_tt2", "tt_main", 20000, 10000, 20000),   // CPU 2 (U=0.50)
-        MakeTtTask("wl_tt3", "tt_other", 50000, 39000, 50000),  // CPU 3 (U=0.78)
-        MakeCbsTask("wl_cbs", "cbs_29", 10000, 2900, 10000),    // Cannot fit on either CPU
+        MakeTtTask("wl_tt2", "tt_main", 20000, 10000, 20000),  // CPU 3 (U=0.50)
+        MakeTtTask("wl_tt3", "tt_other", 50000, 39000,
+                   50000),  // CPU 2 (U=0.78)
+        MakeCbsTask("wl_cbs", "cbs_29", 10000, 2900,
+                    10000),  // Cannot fit on either CPU
     };
     auto result = scheduler_->generate_schedule("node1", tasks);
     ASSERT_FALSE(IsSuccess(result));
@@ -507,7 +612,8 @@ TEST_F(GlobalSchedulerTest, MultiCpuCombinedTtAndCbsAboveBoundRejected) {
 
 TEST_F(GlobalSchedulerTest, MultiCpuFourCpusMixedTtAndCbsDistributed) {
     SetAvailableCpus("node1", {4, 5, 6, 7});
-    // 2 TT workloads on CPUs 4 and 5; 2 CBS tasks placed on empty CPUs 6 and 7 (worst-fit)
+    // 2 compatible TT workloads pack onto CPU 7 (U=0.50); 2 CBS tasks placed on
+    // empty CPUs 6 and 5 (worst-fit)
     std::vector<ClassifiedTask> tasks = {
         MakeTtTask("wl_tt1", "tt_1", 10000, 3000, 5000),
         MakeTtTask("wl_tt2", "tt_2", 20000, 4000, 10000),
@@ -516,7 +622,176 @@ TEST_F(GlobalSchedulerTest, MultiCpuFourCpusMixedTtAndCbsDistributed) {
     };
     auto result = scheduler_->generate_schedule("node1", tasks);
     ASSERT_TRUE(IsSuccess(result));
-    EXPECT_EQ(GetTable(result).partitions_size(), 4);
+    EXPECT_EQ(GetTable(result).partitions_size(), 3);
+}
+
+TEST_F(GlobalSchedulerTest,
+       MultiCpuTtWorkloadsPackFirstCpuUntilFullThenOverflowToNext)
+{
+    SetAvailableCpus("node1", {2, 3, 4});
+    // 4 workloads each with U=0.30 (period=10ms, wcet=3ms, deadline=10ms):
+    //   wl_1, wl_2 pack onto CPU 4 (U=0.60 <= 0.78)
+    //   wl_3 (0.60 + 0.30 = 0.90 > 0.78) overflows to CPU 3 (U=0.30)
+    //   wl_4 packs onto CPU 3 (U=0.60 <= 0.78)
+    //   CPU 2 remains unused.
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_1", "t1", 10000, 3000, 10000),
+        MakeTtTask("wl_2", "t2", 10000, 3000, 10000),
+        MakeTtTask("wl_3", "t3", 10000, 3000, 10000),
+        MakeTtTask("wl_4", "t4", 10000, 3000, 10000),
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_TRUE(IsSuccess(result));
+
+    const auto& table = GetTable(result);
+    ASSERT_EQ(table.partitions_size(), 2);
+
+    std::map<uint32_t, std::set<std::string>> tasks_by_cpu;
+    for (int p = 0; p < table.partitions_size(); ++p) {
+        const auto& part = table.partitions(p);
+        uint32_t cpu = part.cpuset().cpus(0);
+        for (int s = 0; s < part.layers(0).tt_slots_size(); ++s) {
+            tasks_by_cpu[cpu].insert(part.layers(0).tt_slots(s).task_id());
+        }
+    }
+
+    EXPECT_EQ(tasks_by_cpu.count(2), 0u);
+    EXPECT_EQ(tasks_by_cpu[4], (std::set<std::string>{"t1", "t2"}));
+    EXPECT_EQ(tasks_by_cpu[3], (std::set<std::string>{"t3", "t4"}));
+}
+
+TEST_F(GlobalSchedulerTest,
+       MultiCpuTtWorkloadOverflowDueToSlotConflictIssue69Example)
+{
+    SetAvailableCpus("node1", {2, 3});
+    // Issue #69 5-workload example (total U=0.475 <= 0.78, all periods
+    // harmonic):
+    //   CPU 3 takes A, B, C (U=0.275). D (D=6ms) fails slot placement on CPU 3
+    //   because A (0..3ms) and C (3..5ms) leave D ending at 7ms > 6ms, so D
+    //   goes to CPU 2. E (D=7ms) also fails slot placement on CPU 3 (would push
+    //   B past D=8ms), so E goes to CPU 2.
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("fcw_producer_tt", "A", 40000, 3000, 4000),
+        MakeTtTask("fcw_producer_tt2", "B", 20000, 2000, 8000),
+        MakeTtTask("fcw_producer_tt3", "C", 20000, 2000, 5000),
+        MakeTtTask("fcw_producer_tt4", "D", 20000, 2000, 6000),
+        MakeTtTask("fcw_producer_tt5", "E", 20000, 2000, 7000),
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_TRUE(IsSuccess(result));
+
+    const auto& table = GetTable(result);
+    EXPECT_EQ(table.hyperperiod_us(), 40000u);
+    ASSERT_EQ(table.partitions_size(), 2);
+
+    std::map<uint32_t, std::set<std::string>> tasks_by_cpu;
+    std::map<uint32_t, int> slots_by_cpu;
+    for (int p = 0; p < table.partitions_size(); ++p) {
+        const auto& part = table.partitions(p);
+        uint32_t cpu = part.cpuset().cpus(0);
+        const auto& layer = part.layers(0);
+        slots_by_cpu[cpu] = layer.tt_slots_size();
+        uint32_t prev_end = 0;
+        for (int s = 0; s < layer.tt_slots_size(); ++s) {
+            const auto& slot = layer.tt_slots(s);
+            tasks_by_cpu[cpu].insert(slot.task_id());
+            EXPECT_GE(slot.offset_us(), prev_end);
+            prev_end = slot.offset_us() + slot.duration_us();
+        }
+    }
+
+    EXPECT_EQ(tasks_by_cpu[3], (std::set<std::string>{"A", "B", "C"}));
+    EXPECT_EQ(slots_by_cpu[3], 5);
+    EXPECT_EQ(tasks_by_cpu[2], (std::set<std::string>{"D", "E"}));
+    EXPECT_EQ(slots_by_cpu[2], 4);
+}
+
+TEST_F(GlobalSchedulerTest, MultiCpuTtWorkloadOverflowDueToNonHarmonicPeriod)
+{
+    SetAvailableCpus("node1", {2, 3});
+    // Utilization fits one CPU (0.20 + 0.20 = 0.40 <= 0.78), but 7ms and 10ms
+    // are non-harmonic so wl_2 overflows from CPU 3 to CPU 2.
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_1", "t1", 10000, 2000, 10000),
+        MakeTtTask("wl_2", "t2", 7000, 1400, 7000),
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_TRUE(IsSuccess(result));
+
+    const auto& table = GetTable(result);
+    ASSERT_EQ(table.partitions_size(), 2);
+}
+
+TEST_F(GlobalSchedulerTest, MultiCpuTtWorkloadFitsNoCpuRejectsWholeRequest)
+{
+    SetAvailableCpus("node1", {2, 3});
+
+    // Case 1: Utilization bound exhausted on every CPU
+    {
+        std::vector<ClassifiedTask> tasks = {
+            MakeTtTask("wl_1", "t1", 10000, 5000, 10000),  // U=0.50 -> CPU 3
+            MakeTtTask("wl_2", "t2", 10000, 5000, 10000),  // U=0.50 -> CPU 2
+            MakeTtTask("wl_3", "t3", 10000, 4000,
+                       10000),  // U=0.40 -> fits neither
+        };
+        auto result = scheduler_->generate_schedule("node1", tasks);
+        ASSERT_FALSE(IsSuccess(result));
+        EXPECT_EQ(GetError(result).reason,
+                  InfeasibleReason::UtilizationExceeded);
+        EXPECT_EQ(GetError(result).cpu, -1);
+    }
+
+    // Case 2: Slot deadline conflict on every CPU (despite low utilization)
+    {
+        std::vector<ClassifiedTask> tasks = {
+            MakeTtTask("wl_1", "t1", 20000, 3000,
+                       4000),  // U=0.15 -> CPU 3 [0,3ms)
+            MakeTtTask("wl_2", "t2", 20000, 3000,
+                       4000),  // U=0.15 -> CPU 2 [0,3ms)
+            MakeTtTask("wl_3", "t3", 20000, 3000,
+                       4000),  // U=0.15 -> fits neither
+        };
+        auto result = scheduler_->generate_schedule("node1", tasks);
+        ASSERT_FALSE(IsSuccess(result));
+        EXPECT_EQ(GetError(result).reason, InfeasibleReason::TtSlotConflict);
+        EXPECT_EQ(GetError(result).cpu, -1);
+    }
+
+    // Case 3: Non-harmonic periods on every CPU
+    {
+        std::vector<ClassifiedTask> tasks = {
+            MakeTtTask("wl_1", "t1", 10000, 1000, 10000),  // CPU 3
+            MakeTtTask("wl_2", "t2", 7000, 700, 7000),     // CPU 2
+            MakeTtTask("wl_3", "t3", 11000, 1100,
+                       11000),  // Non-harmonic with both
+        };
+        auto result = scheduler_->generate_schedule("node1", tasks);
+        ASSERT_FALSE(IsSuccess(result));
+        EXPECT_EQ(GetError(result).reason, InfeasibleReason::NonHarmonicPeriod);
+        EXPECT_EQ(GetError(result).cpu, -1);
+    }
+}
+
+TEST_F(GlobalSchedulerTest, TtPackingDeterministicAcrossRepeatedRuns)
+{
+    SetAvailableCpus("node1", {2, 3});
+    // Fractional utilizations summing to exact bound (0.26 * 3 = 0.78)
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_1", "t1", 30000, 7800, 30000),
+        MakeTtTask("wl_2", "t2", 30000, 7800, 30000),
+        MakeTtTask("wl_3", "t3", 30000, 7800, 30000),
+    };
+
+    auto first = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_TRUE(IsSuccess(first));
+    const std::string baseline = GetTable(first).SerializeAsString();
+    EXPECT_EQ(GetTable(first).partitions_size(), 1);
+
+    for (int i = 0; i < 5; ++i) {
+        auto run = scheduler_->generate_schedule("node1", tasks);
+        ASSERT_TRUE(IsSuccess(run));
+        EXPECT_EQ(GetTable(run).SerializeAsString(), baseline);
+    }
 }
 
 // ─── 7. Capacity, Limits & Floating-Point Precision Edge Cases ──────────────
@@ -592,6 +867,37 @@ TEST_F(GlobalSchedulerTest, UtilizationHelperBoundaryPrecision) {
     EXPECT_DOUBLE_EQ(GlobalScheduler::available_cbs_bandwidth(0.85, 0.0), 0.0);
 }
 
+TEST_F(GlobalSchedulerTest, AvailableCbsBandwidthReturnsZeroEdgeCases)
+{
+    // 1. IEEE-754 negative drift inside (-U_EPSILON, 0]: std::max(0.0, avail)
+    // -> exact 0.0
+    //    (0.80 - 0.55 - 0.23 - 0.02 ≈ -1.04e-17 in IEEE-754 double)
+    EXPECT_DOUBLE_EQ(GlobalScheduler::available_cbs_bandwidth(0.55, 0.23), 0.0);
+    EXPECT_DOUBLE_EQ(GlobalScheduler::available_cbs_bandwidth(0.68, 0.10), 0.0);
+
+    // 2. Slightly over bound within U_EPSILON (-U_EPSILON < avail < 0): clamped
+    // to exact 0.0
+    EXPECT_DOUBLE_EQ(GlobalScheduler::available_cbs_bandwidth(0.78 + 5e-7, 0.0),
+                     0.0);
+
+    // 3. Past -U_EPSILON (avail <= -U_EPSILON): false branch returns exact 0.0
+    EXPECT_DOUBLE_EQ(GlobalScheduler::available_cbs_bandwidth(0.78 + 2e-6, 0.0),
+                     0.0);
+    EXPECT_DOUBLE_EQ(GlobalScheduler::available_cbs_bandwidth(1.0, 0.0), 0.0);
+
+    // 4. End-to-end: TT within U_EPSILON tolerance leaves 0.0 CBS bandwidth
+    SetAvailableCpus("node1", {2});
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_tt", "tt_edge", 2000000, 1560001,
+                   2000000),  // U_tt = 0.7800005
+        MakeCbsTask("wl_cbs", "cbs_tiny", 2500000, 1,
+                    2500000),  // U_cbs = 0.0000004 (sum <= U_BOUND + U_EPSILON)
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_FALSE(IsSuccess(result));
+    EXPECT_EQ(GetError(result).reason, InfeasibleReason::NoCbsBandwidth);
+}
+
 // ─── 8. End-to-End, Constants & Table Structure Verification ────────────────
 
 TEST_F(GlobalSchedulerTest, Ddr007SampleWorkloads) {
@@ -660,4 +966,87 @@ TEST_F(GlobalSchedulerTest, TableHasRequiredFields) {
             }
         }
     }
+}
+
+TEST_F(GlobalSchedulerTest, MultiCpuMultipleTtSlotsWithCbsSucceeds)
+{
+    SetAvailableCpus("node1", {2, 3});
+    // Reverse-sorted TT order: [CPU 3, CPU 2]
+    // TT packing:
+    //   wl_tt1 (U=0.20, P=10ms, D=5ms)   -> CPU 3 (U_tt=0.20)
+    //   wl_tt2 (U=0.30, P=20ms, D=10ms)  -> CPU 3 (U_tt=0.50 <= 0.78,
+    //   residual=0.28) wl_tt3 (U=0.35, P=20ms, D=20ms)  -> CPU 3 full (0.85 >
+    //   0.78), spills to CPU 2 (U_tt=0.35, residual=0.43)
+    // CBS Worst-Fit Decreasing:
+    //   cbs_1 (U=0.30) -> CPU 2 (residual 0.43 > 0.28, new residual=0.13)
+    //   cbs_2 (U=0.20) -> CPU 3 (residual 0.28 > 0.13, new residual=0.08)
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_tt1", "tt_1", 10000, 2000, 5000),
+        MakeTtTask("wl_tt2", "tt_2", 20000, 6000, 10000),
+        MakeTtTask("wl_tt3", "tt_3", 20000, 7000, 20000),
+        MakeCbsTask("wl_cbs1", "cbs_1", 10000, 3000, 10000),
+        MakeCbsTask("wl_cbs2", "cbs_2", 10000, 2000, 10000),
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_TRUE(IsSuccess(result));
+
+    const auto& table = GetTable(result);
+    EXPECT_EQ(table.hyperperiod_us(), 20000u);
+    ASSERT_EQ(table.partitions_size(), 2);
+
+    int total_tt = 0;
+    int total_cbs = 0;
+    for (int p = 0; p < table.partitions_size(); ++p) {
+        for (int l = 0; l < table.partitions(p).layers_size(); ++l) {
+            total_tt += table.partitions(p).layers(l).tt_slots_size();
+            total_cbs += table.partitions(p).layers(l).cbs_entries_size();
+        }
+    }
+    // tt_1 repeats 2x in 20ms, tt_2 1x, tt_3 1x -> 4 TT slots; 2 CBS entries
+    EXPECT_EQ(total_tt, 4);
+    EXPECT_EQ(total_cbs, 2);
+}
+
+TEST_F(GlobalSchedulerTest,
+       MultiCpuMultipleTtSlotsWithCbsExceedingResidualFails)
+{
+    SetAvailableCpus("node1", {2, 3});
+    // TT packing leaves 0.28 residual on both CPUs:
+    //   wl_tt1 (U=0.20) + wl_tt2 (U=0.30) -> CPU 3 (U_tt=0.50, residual=0.28)
+    //   wl_tt3 (U=0.50)                   -> CPU 2 (U_tt=0.50, residual=0.28)
+    // CBS task needs U=0.30 -> exceeds 0.28 residual on both CPUs ->
+    // UtilizationExceeded
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_tt1", "tt_1", 10000, 2000, 5000),
+        MakeTtTask("wl_tt2", "tt_2", 20000, 6000, 10000),
+        MakeTtTask("wl_tt3", "tt_3", 20000, 10000, 20000),
+        MakeCbsTask("wl_cbs1", "cbs_over", 10000, 3000, 10000),
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_FALSE(IsSuccess(result));
+    EXPECT_EQ(GetError(result).reason, InfeasibleReason::UtilizationExceeded);
+}
+
+TEST_F(GlobalSchedulerTest,
+       MultiCpuMultipleTtSlotsWithCbs2ExceedingResidualFailsOneSuccess)
+{
+    SetAvailableCpus("node1", {2, 3});
+    // TT packing:
+    //   wl_tt1 (U=0.20) + wl_tt2 (U=0.30) -> CPU 3 (U_tt=0.50, residual=0.28)
+    //   wl_tt3 (U=0.70)                   -> CPU 2 (U_tt=0.70, residual=0.08)
+    // CBS Worst-Fit Decreasing:
+    //   cbs_fit  (U=0.20) -> fits CPU 3 (0.20 <= 0.28, new residual=0.08)
+    //   cbs_fail (U=0.15) -> exceeds 0.08 residual on both CPUs -> rejects
+    //   entire schedule
+    std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_tt1", "tt_1", 10000, 2000, 5000),
+        MakeTtTask("wl_tt2", "tt_2", 20000, 6000, 10000),
+        MakeTtTask("wl_tt3", "tt_3", 20000, 14000, 20000),
+        MakeCbsTask("wl_cbs2", "cbs_fail", 10000, 1500, 10000),
+        MakeCbsTask("wl_cbs1", "cbs_fit", 10000, 2000, 10000),
+    };
+    auto result = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_FALSE(IsSuccess(result));
+    EXPECT_EQ(GetError(result).reason, InfeasibleReason::UtilizationExceeded);
+    EXPECT_EQ(GetError(result).task_id, "cbs_fail");
 }

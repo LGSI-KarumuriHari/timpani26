@@ -4,13 +4,15 @@
  */
 
 #include "global_scheduler.h"
-#include "tlog.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <numeric>
 #include <set>
+
+#include "tlog.h"
 
 using namespace timpani::node::v1;
 
@@ -59,10 +61,10 @@ ScheduleResult GlobalScheduler::generate_schedule(
 
     // ── Step 2: CPU assignment ──
     std::map<int, PerCpuSchedule> cpu_schedules;
-    if (!assign_cpus(node_id, tt_tasks, cbs_tasks, cpu_schedules)) {
-        return InfeasibleError(InfeasibleReason::UtilizationExceeded, -1, "",
-                               "CPU assignment failed — no isolated CPUs available for node '"
-                               + node_id + "'");
+    InfeasibleError assign_error;
+    if (!assign_cpus(node_id, tt_tasks, cbs_tasks, cpu_schedules,
+                     assign_error)) {
+        return assign_error;
     }
 
     // ── Utilization Admissibility Check per CPU (DDR-007 §3.5, §6.3, §8.1 / #68) ──
@@ -184,11 +186,81 @@ ScheduleResult GlobalScheduler::generate_schedule(
 // Step 2: CPU Assignment (DDR-007 §3.3 + §6)
 // ---------------------------------------------------------------------------
 
-bool GlobalScheduler::assign_cpus(
-    const std::string& node_id,
-    std::vector<ClassifiedTask>& tt_tasks,
-    std::vector<ClassifiedTask>& cbs_tasks,
-    std::map<int, PerCpuSchedule>& cpu_schedules)
+bool GlobalScheduler::can_fit_tt_workload_on_cpu(
+    int cpu, const std::vector<ClassifiedTask>& existing_cpu_tt,
+    const std::vector<ClassifiedTask>& workload_tasks, double current_u_tt,
+    double current_u_cbs, double workload_util, InfeasibleError& error)
+{
+    const double candidate_u_tt = current_u_tt + workload_util;
+    if (!is_utilization_admissible(candidate_u_tt, current_u_cbs)) {
+        error = InfeasibleError(
+            InfeasibleReason::UtilizationExceeded, cpu, "",
+            "Total utilization exceeds bound on CPU " + std::to_string(cpu) +
+                ": U_tt=" + std::to_string(candidate_u_tt) +
+                ", U_cbs=" + std::to_string(current_u_cbs) +
+                ", U_overhead=" + std::to_string(U_OVERHEAD) + " (sum=" +
+                std::to_string(candidate_u_tt + current_u_cbs + U_OVERHEAD) +
+                " > U_bound=" + std::to_string(U_BOUND) + ")");
+        return false;
+    }
+
+    std::vector<ClassifiedTask> tentative_tt = existing_cpu_tt;
+    tentative_tt.insert(tentative_tt.end(), workload_tasks.begin(),
+                        workload_tasks.end());
+
+    std::vector<uint64_t> periods;
+    periods.reserve(tentative_tt.size());
+    for (const auto& t : tentative_tt) {
+        if (t.period_us > 0) {
+            periods.push_back(t.period_us);
+        }
+    }
+
+    if (!validate_harmonic(periods)) {
+        std::string detail =
+            "Non-harmonic periods on CPU " + std::to_string(cpu) + ":";
+        for (auto p : periods) detail += " " + std::to_string(p);
+        error = InfeasibleError(InfeasibleReason::NonHarmonicPeriod, cpu, "",
+                                detail);
+        return false;
+    }
+
+    const uint64_t cpu_hp =
+        periods.empty() ? 0 : calculate_hyperperiod(periods);
+    if (cpu_hp > UINT32_MAX) {
+        error = InfeasibleError(
+            InfeasibleReason::TtSlotCapacityExceeded, cpu, "",
+            "CPU hyperperiod exceeds 32-bit limit (" + std::to_string(cpu_hp) +
+                " us > " + std::to_string(UINT32_MAX) + " us)");
+        return false;
+    }
+
+    if (cpu_hp > 0) {
+        uint64_t cpu_slots = 0;
+        for (const auto& t : tentative_tt) {
+            if (t.period_us > 0) {
+                cpu_slots += cpu_hp / t.period_us;
+                if (cpu_slots > MAX_NODE_TT_SLOTS) {
+                    error = InfeasibleError(
+                        InfeasibleReason::TtSlotCapacityExceeded, cpu, "",
+                        "Unrolled TT slots on CPU " + std::to_string(cpu) +
+                            " exceed node capacity (" +
+                            std::to_string(MAX_NODE_TT_SLOTS) + ")");
+                    return false;
+                }
+            }
+        }
+    }
+
+    PerCpuSchedule probe_schedule(cpu);
+    return place_tt_slots(cpu, tentative_tt, cpu_hp, probe_schedule, error);
+}
+
+bool GlobalScheduler::assign_cpus(const std::string& node_id,
+                                  std::vector<ClassifiedTask>& tt_tasks,
+                                  std::vector<ClassifiedTask>& cbs_tasks,
+                                  std::map<int, PerCpuSchedule>& cpu_schedules,
+                                  InfeasibleError& error)
 {
     // Get available isolated CPUs from node config
     std::vector<int> available_cpus;
@@ -203,57 +275,86 @@ bool GlobalScheduler::assign_cpus(
                   "', using default isolated CPUs [2, 3]");
     }
 
-    // Sort CPUs for deterministic assignment
-    std::sort(available_cpus.begin(), available_cpus.end());
+    // Sort CPUs highest ID first for deterministic packing (restored legacy
+    // order)
+    std::sort(available_cpus.begin(), available_cpus.end(),
+              std::greater<int>());
+    available_cpus.erase(
+        std::unique(available_cpus.begin(), available_cpus.end()),
+        available_cpus.end());
 
     // Initialize PerCpuSchedule for each available CPU
     for (int cpu : available_cpus) {
         cpu_schedules[cpu] = PerCpuSchedule(cpu);
     }
 
-    // ① L1 TT tasks: assign to dedicated CPUs per workload
-    //    Group TT tasks by workload_id, assign each workload to a separate CPU
+    // ① L1 TT tasks: pack workloads onto isolated CPUs in fixed order.
+    //    All TT tasks of one workload stay on one CPU; a workload fits when the
+    //    per-CPU utilization bound holds, periods remain harmonic, and TT slots
+    //    can all be placed within deadlines.
     std::map<std::string, std::vector<size_t>> tt_workload_groups;
     for (size_t i = 0; i < tt_tasks.size(); ++i) {
         tt_workload_groups[tt_tasks[i].workload_id].push_back(i);
     }
 
-    size_t cpu_idx = 0;
-    std::map<std::string, int> tt_workload_cpu;  // workload_id → assigned CPU
+    std::map<int, std::vector<ClassifiedTask>> cpu_tt_tasks;
 
     for (const auto& [wl_id, task_indices] : tt_workload_groups) {
-        if (cpu_idx >= available_cpus.size()) {
-            // Ran out of CPUs — share with the last one
-            cpu_idx = available_cpus.size() - 1;
-            TLOG_WARN("Not enough isolated CPUs for dedicated TT assignment; "
-                      "sharing CPU ", available_cpus[cpu_idx],
-                      " for workload '", wl_id, "'");
-        }
-
-        int cpu = available_cpus[cpu_idx];
-        tt_workload_cpu[wl_id] = cpu;
-
+        std::vector<ClassifiedTask> wl_tasks;
+        wl_tasks.reserve(task_indices.size());
         double wl_util = 0.0;
         for (size_t idx : task_indices) {
-            tt_tasks[idx].assigned_cpu = cpu;
+            wl_tasks.push_back(tt_tasks[idx]);
             if (tt_tasks[idx].period_us > 0) {
                 wl_util += static_cast<double>(tt_tasks[idx].wcet_us) /
                            tt_tasks[idx].period_us;
             }
         }
-        cpu_schedules[cpu].u_tt += wl_util;
 
-        TLOG_INFO("  TT workload '", wl_id, "' → CPU ", cpu,
-                  " (", task_indices.size(), " tasks, U_tt=",
-                  cpu_schedules[cpu].u_tt, ")");
-        ++cpu_idx;
+        int chosen_cpu = -1;
+        InfeasibleError last_cpu_error;
+        for (int cpu : available_cpus) {
+            InfeasibleError cpu_error;
+            if (can_fit_tt_workload_on_cpu(
+                    cpu, cpu_tt_tasks[cpu], wl_tasks, cpu_schedules[cpu].u_tt,
+                    cpu_schedules[cpu].u_cbs, wl_util, cpu_error)) {
+                chosen_cpu = cpu;
+                break;
+            }
+            TLOG_DEBUG("TT workload '", wl_id, "' does not fit CPU ", cpu, ": ",
+                       cpu_error.details);
+            last_cpu_error = cpu_error;
+        }
+
+        if (chosen_cpu < 0) {
+            error = last_cpu_error;
+            if (available_cpus.size() > 1) {
+                error.cpu = -1;
+            }
+            error.details = "TT workload '" + wl_id +
+                            "' fits no isolated CPU (" +
+                            last_cpu_error.details + ")";
+            TLOG_ERROR(error.details);
+            return false;
+        }
+
+        for (size_t idx : task_indices) {
+            tt_tasks[idx].assigned_cpu = chosen_cpu;
+            cpu_tt_tasks[chosen_cpu].push_back(tt_tasks[idx]);
+        }
+        cpu_schedules[chosen_cpu].u_tt += wl_util;
+
+        TLOG_INFO("  TT workload '", wl_id, "' → CPU ", chosen_cpu, " (",
+                  task_indices.size(), " tasks, U_wl=", wl_util,
+                  ", U_tt=", cpu_schedules[chosen_cpu].u_tt, ")");
     }
 
     // ② L2 CBS tasks: worst-fit decreasing by residual capacity (DDR-007 §3.3)
     //    Sort CBS tasks by utilization (decreasing)
     std::vector<size_t> cbs_indices(cbs_tasks.size());
     std::iota(cbs_indices.begin(), cbs_indices.end(), 0);
-    std::sort(cbs_indices.begin(), cbs_indices.end(),
+    std::stable_sort(
+        cbs_indices.begin(), cbs_indices.end(),
         [&cbs_tasks](size_t a, size_t b) {
             double ua = (cbs_tasks[a].period_us > 0)
                 ? static_cast<double>(cbs_tasks[a].wcet_us) / cbs_tasks[a].period_us
@@ -285,8 +386,13 @@ bool GlobalScheduler::assign_cpus(
         }
 
         if (best_cpu < 0) {
-            TLOG_ERROR("No CPU can accommodate CBS task '",
-                       cbs_tasks[idx].task_id, "' (U_s=", us, ")");
+            error = InfeasibleError(
+                InfeasibleReason::UtilizationExceeded,
+                available_cpus.size() == 1 ? available_cpus[0] : -1,
+                cbs_tasks[idx].task_id,
+                "No CPU can accommodate CBS task '" + cbs_tasks[idx].task_id +
+                    "' (U_s=" + std::to_string(us) + ")");
+            TLOG_ERROR(error.details);
             return false;
         }
 
@@ -319,10 +425,10 @@ bool GlobalScheduler::place_tt_slots(
 
     // Sort by deadline (DM ordering — shorter deadline first)
     std::vector<ClassifiedTask> sorted = tt_tasks;
-    std::sort(sorted.begin(), sorted.end(),
-        [](const ClassifiedTask& a, const ClassifiedTask& b) {
-            return a.deadline_us < b.deadline_us;
-        });
+    std::stable_sort(sorted.begin(), sorted.end(),
+                     [](const ClassifiedTask& a, const ClassifiedTask& b) {
+                         return a.deadline_us < b.deadline_us;
+                     });
 
     // Timeline occupancy tracking: set of occupied intervals [start, end)
     struct Interval {
@@ -487,7 +593,7 @@ bool GlobalScheduler::allocate_cbs_budgets(
         double us = (task.period_us > 0)
             ? static_cast<double>(task.wcet_us) / task.period_us : 0.0;
 
-        if (u_alloc + us > u_avail) {
+        if (u_alloc + us > u_avail + U_EPSILON) {
             // L2 is SafetyCritical — cannot reject silently (DDR-007 §3.5 4-D)
             error = InfeasibleError(InfeasibleReason::SafetyCbsExceeded, cpu,
                 task.task_id,
