@@ -212,8 +212,12 @@ if(CONFIG_TRACE_BPF)
 
     include_directories(${CMAKE_BINARY_DIR}/libbpf/usr/include)
 
-    # Build sched_ext BPF scheduler (timpani.bpf.c)
+    # Build sched_ext BPF scheduler (timpani.bpf.c). The headers it includes
+    # are listed so that a change in one of them rebuilds the object and the
+    # skeleton: user space reads the same structs from maps.h.
     ADD_BPF(src/bpf_loader.cpp src/bpf/timpani.bpf.c timpani.bpf.o timpani.skel.h
+        "${CMAKE_SOURCE_DIR}/src/bpf/maps.h"
+        "${CMAKE_SOURCE_DIR}/src/bpf/job_fsm.h"
         "${CMAKE_SOURCE_DIR}/../sample-apps/src/tt_completion.h")
 
     if(TIMPANI_ENABLE_GPDATA)
