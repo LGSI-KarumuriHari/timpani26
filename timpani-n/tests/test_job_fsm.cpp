@@ -87,6 +87,32 @@ TEST(MapLayoutTest, TaskMetaKeepsExistingFieldOffsets)
     EXPECT_EQ(offsetof(TaskMeta, budget_used_us), 72u);
 }
 
+// LLD-008 4.1: the fault event says which execution interval it belongs to.
+TEST(MapLayoutTest, FaultEventMatchesDesignLayout)
+{
+    EXPECT_EQ(sizeof(FaultEvent), 56u);
+    EXPECT_EQ(offsetof(FaultEvent, workload_id_hash), 0u);
+    EXPECT_EQ(offsetof(FaultEvent, task_id_hash), 8u);
+    EXPECT_EQ(offsetof(FaultEvent, cpu), 16u);
+    EXPECT_EQ(offsetof(FaultEvent, fault_type), 20u);
+    EXPECT_EQ(offsetof(FaultEvent, expected_deadline_ns), 24u);
+    EXPECT_EQ(offsetof(FaultEvent, actual_completion_ns), 32u);
+    EXPECT_EQ(offsetof(FaultEvent, run_seq), 40u);
+    EXPECT_EQ(offsetof(FaultEvent, flags), 44u);
+    EXPECT_EQ(offsetof(FaultEvent, activation_ns), 48u);
+}
+
+// FR-B-022: values in use keep their meaning; retired and reserved values
+// are placed so that they are never reused.
+TEST(MapLayoutTest, FaultTypeValuesAreFixed)
+{
+    EXPECT_EQ(FAULT_DMISS, 0);
+    EXPECT_EQ(FAULT_BUDGET_EXCEED, 1);
+    EXPECT_EQ(FAULT_MIT_VIOLATION, 2);
+    EXPECT_EQ(FAULT_WAKEUP_LATENCY_EXCEED, 3);
+    EXPECT_EQ(FAULT_WATCHDOG, 4);
+}
+
 // ---- Execution interval (FR-B-001..003) -----------------------------------
 
 TEST(JobFsmTest, RunnableStartsIntervalOnlyFromWaiting)

@@ -48,6 +48,15 @@ volatile __u32 tt_kick_cpu_request = 64;
 volatile __u64 tt_hold_failure_count = 0;
 volatile __u64 tt_decrement_failure_count = 0;
 
+/* Fault events lost because the ring buffer was full (SRS-008 FR-B-023).
+ * A lost event never changes a scheduling decision. */
+volatile __u64 fault_drop_count = 0;
+
+static __always_inline void count_fault_drop(void)
+{
+    __sync_fetch_and_add(&fault_drop_count, 1);
+}
+
 // SCX_DSQ_LOCAL and SCX_SLICE_DFL are enums in vmlinux.h
 // Removing incorrect macro fallbacks that redefine them to 0
 
@@ -219,15 +228,22 @@ static __always_inline void emit_l2_fault(const struct TaskMeta* meta,
     struct FaultEvent* fault;
 
     fault = bpf_ringbuf_reserve(&fault_ringbuf, sizeof(*fault), 0);
-    if (!fault)
+    if (!fault) {
+        count_fault_drop();
         return;
+    }
 
-    fault->fault_type = fault_type;
-    fault->task_id_hash = meta->task_id_hash;
+    /* Reserved memory is not zeroed: every byte is written here. */
     fault->workload_id_hash = meta->workload_id_hash;
+    fault->task_id_hash = meta->task_id_hash;
     fault->cpu = bpf_get_smp_processor_id();
+    fault->fault_type = fault_type;
+    __builtin_memset(fault->_pad, 0, sizeof(fault->_pad));
     fault->expected_deadline_ns = expected_deadline_ns;
     fault->actual_completion_ns = actual_completion_ns;
+    fault->run_seq = meta->run_seq;
+    fault->flags = meta->job_flags;
+    fault->activation_ns = meta->activation_ns;
     bpf_ringbuf_submit(fault, 0);
 }
 
@@ -897,7 +913,8 @@ int BPF_PROG(tt_job_complete, u32* uaddr, unsigned int flags, int nr_wake,
     fault.cpu = bpf_get_smp_processor_id();
     fault.expected_deadline_ns = completion.deadline_ns;
     fault.actual_completion_ns = now;
-    bpf_ringbuf_output(&fault_ringbuf, &fault, sizeof(fault), 0);
+    if (bpf_ringbuf_output(&fault_ringbuf, &fault, sizeof(fault), 0))
+        count_fault_drop();
     release_bank_ref(bank);
     return 0;
 }

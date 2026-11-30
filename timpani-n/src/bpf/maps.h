@@ -90,16 +90,26 @@ struct TaskMeta {
     __u32 _pad;
 };
 
+/* FaultEvent.fault_type. Values are never reused (SRS-008 FR-B-022). */
 #define FAULT_DMISS 0 /* TT path only; L2 deadlines are not judged in BPF */
 #define FAULT_BUDGET_EXCEED 1
+#define FAULT_MIT_VIOLATION 2         /* retired: never emitted by BPF */
+#define FAULT_WAKEUP_LATENCY_EXCEED 3 /* reserved */
+#define FAULT_WATCHDOG 4              /* reserved */
 
+/* Layout of LLD-008 4.1. The last three fields say which execution interval
+ * an L2 event belongs to; they are 0 in a TT event. */
 struct FaultEvent {
     __u64 workload_id_hash;
     __u64 task_id_hash;
     __u32 cpu;
-    __u64 expected_deadline_ns;
-    __u64 actual_completion_ns;
     __u8  fault_type;
+    __u8  _pad[3];
+    __u64 expected_deadline_ns; /* TT DMISS: deadline; BUDGET_EXCEED: window end */
+    __u64 actual_completion_ns; /* TT DMISS: completion; BUDGET_EXCEED: throttle entry */
+    __u32 run_seq;              /* TaskMeta.run_seq of the interval */
+    __u32 flags;                /* JOB_FLAG_* of the interval */
+    __u64 activation_ns;        /* t_act of the interval */
 };
 
 /*
