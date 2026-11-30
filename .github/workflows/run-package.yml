@@ -1,9 +1,11 @@
 name: Package Release Artifacts
 
-# Reusable workflow that builds the release-mode binaries of timpani-o and
-# timpani-n for amd64 and arm64 and uploads each as a workflow artifact
+# Reusable workflow that builds the release-mode binaries of the listed
+# components for amd64 and arm64 and uploads each as a workflow artifact
 # (tarball + SHA-256) named "package-<component>-<arch>".
 # To package another component, add it to the `component` list below.
+# timpani-n is not enabled yet: scripts/cpp/installdeps.sh and
+# scripts/cpp/build.sh do not support it. Enable it once they do.
 on:
   workflow_call:
   workflow_dispatch:
@@ -19,7 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [timpani-o, timpani-n]
+        # TODO: add timpani-n once installdeps.sh and build.sh support it
+        component: [timpani-o]  # , timpani-n
         arch: [amd64, arm64]
         include:
           - arch: amd64

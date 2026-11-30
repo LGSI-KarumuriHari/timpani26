@@ -4,8 +4,8 @@ name: Release
 #
 # Flow (same shape as the pullpiri release):
 #   1. CI gates              full Rust + C/C++ CI, lint, docs, workflow YAML
-#   2. package               release binaries of timpani-o and timpani-n
-#                            (amd64, arm64)
+#   2. package               release binaries of timpani-o (amd64, arm64);
+#                            timpani-n will be added later
 #   3. publish-release       upload packages, checksums, reports, docs and the
 #                            Eclipse quality manifest to the GitHub Release
 #   4. build-and-push        multi-arch timpani-o container image to GHCR
