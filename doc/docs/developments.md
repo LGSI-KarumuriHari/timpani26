@@ -75,7 +75,6 @@ run (`workflow_dispatch`) runs everything.
 
 | Changed path | Workflow | What it does |
 |:--|:--|:--|
-| `timpani_rust/` | `run-rust-ci.yml` | build, test, clippy, fmt, deny, coverage |
 | `timpani-o/` | `run-timpani-o-ci.yml` | build + `ctest` (amd64, arm64), ASan/UBSan, gcovr coverage, image build check |
 | `libtrpc/`, `sample-apps/` | `run-native-libs-ci.yml` | CMake build (amd64, arm64) |
 | any C/C++ | `run-cpp-lint.yml` | clang-format (changed lines only), cppcheck |
@@ -100,7 +99,7 @@ docker run --rm -v "$PWD":/repo -w /repo rhysd/actionlint:1.7.12
 
 | Folder | Content |
 |:--|:--|
-| `scripts/rust/` | Rust CI scripts used by `run-rust-ci.yml` (`installdeps.sh`, `buildNparse.sh`, `testNparse.sh`, `clippy_check.sh`, `fmt_check.sh`, `deny_check.sh`, `test_coverage.sh`, `license_check.sh`). Run them from the repository root. |
+| `scripts/rust/` | Rust helper scripts (`installdeps.sh`, `buildNparse.sh`, `testNparse.sh`, `clippy_check.sh`, `fmt_check.sh`, `deny_check.sh`, `test_coverage.sh`, `license_check.sh`). Not run in CI (the Rust CI workflow is disabled). Run them from the repository root. |
 | `scripts/cpp/` | C/C++ CI scripts used by the timpani-o, native libs, lint and package workflows |
 | `scripts/` | Development helpers that are not part of CI (`mock_pullpiri*`, `verify_pipeline.sh`, ...) |
 

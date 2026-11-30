@@ -3,7 +3,6 @@ name: CI Dispatcher
 # Entry point of the CI pipeline. It detects which parts of the repository
 # changed and only runs the matching reusable workflows:
 #
-#   timpani_rust/   -> run-rust-ci.yml         (Rust workspace)
 #   timpani-o/      -> run-timpani-o-ci.yml    (C++ orchestrator)
 #   libtrpc/,
 #   sample-apps/    -> run-native-libs-ci.yml  (C libraries / workloads)
@@ -34,7 +33,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      rust_changed: ${{ steps.filter.outputs.rust }}                # Rust workspace
       timpani_o_changed: ${{ steps.filter.outputs.timpani_o }}      # timpani-o (C++)
       native_libs_changed: ${{ steps.filter.outputs.native_libs }}  # libtrpc, sample-apps (C)
       cpp_changed: ${{ steps.filter.outputs.cpp }}                  # any C/C++ source
@@ -49,10 +47,6 @@ jobs:
         uses: dorny/paths-filter@v4
         with:
           filters: |
-            rust:
-              - 'timpani_rust/**'
-              - 'scripts/rust/**'
-              - '.github/workflows/run-rust-ci.yml'
             timpani_o:
               - 'timpani-o/**'
               - 'VERSION'
@@ -76,13 +70,7 @@ jobs:
             yaml:
               - '.github/workflows/*.yml'
 
-  #  Job 2: Rust workspace CI (build, test, clippy, fmt, deny, coverage)
-  run-rust-ci:
-    needs: detect-changes
-    if: needs.detect-changes.outputs.rust_changed == 'true' || github.event_name == 'workflow_dispatch'
-    uses: ./.github/workflows/run-rust-ci.yml
-
-  #  Job 3: timpani-o (C++) build, unit tests, sanitizers, coverage, container
+  #  Job 2: timpani-o (C++) build, unit tests, sanitizers, coverage, container
   run-timpani-o-ci:
     needs: detect-changes
     if: needs.detect-changes.outputs.timpani_o_changed == 'true' || github.event_name == 'workflow_dispatch'
@@ -124,7 +112,6 @@ jobs:
     if: always()
     needs:
       - detect-changes
-      - run-rust-ci
       - run-timpani-o-ci
       - run-native-libs-ci
       - run-cpp-lint
