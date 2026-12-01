@@ -5,8 +5,8 @@
 
 // DDR-011 Phase 0 P0-T06: target end-to-end driver. It plays Timpani-O for
 // one real Timpani-N and runs the TC-P0-01..04 and TC-P0-06 sequence through
-// the O -> N full_table path. Skipped unless TIMPANI_P0_E2E=1; see section
-// 5.4 in doc/design/DDR-011-runtime-table-update-phase0/implementation_plan.md.
+// the O -> N full_table path. Skipped unless TIMPANI_P0_E2E=1; see DDR-011
+// section 9 (D-P0-08) and section 10 (Deferrals and Review Gate).
 
 #include <grpcpp/grpcpp.h>
 #include <gtest/gtest.h>

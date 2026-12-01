@@ -98,7 +98,7 @@ p0::NPrepared make_prepared(const std::vector<SlotSpec>& specs,
     return prepared;
 }
 
-// The DDR-011 Phase 0 plan fixture (H = 20 ms). A = {W1, W2},
+// The DDR-011 Phase 0 fixture (H = 20 ms). A = {W1, W2},
 // B = {W1, W3}: W2 removed, W3 added on a fresh SHM index.
 const std::vector<SlotSpec> kTableA = {{"w1_fast", 0, 1000, 0},
                                        {"w1_anchor", 1000, 8000, 1},

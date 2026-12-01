@@ -292,11 +292,11 @@ removed or changed. Default container/Compose configuration is unchanged.
 
 Run the focused suite with
 `ctest --test-dir build -R '^RuntimeTableUpdateTest$' --output-on-failure`.
-It uses the plan's W1/W2/W3 fixture and real local gRPC streams/ACKs, and checks
-both opt-in invariants and default CBS/delta behavior.
+It uses the DDR-011 Phase 0 W1/W2/W3 fixture and real local gRPC streams/ACKs,
+and checks both opt-in invariants and default CBS/delta behavior.
 
 `test_phase0_e2e` is the target E2E driver (P0-T06). It acts as timpani-o for
-one real timpani-n and runs the plan's REPLACE, ADD, REMOVE, CLEAR, rejection
+one real timpani-n and runs the Phase 0 REPLACE, ADD, REMOVE, CLEAR, rejection
 and busy sequence through `full_table`. CTest reports it as skipped unless
 `TIMPANI_P0_E2E=1` is set:
 

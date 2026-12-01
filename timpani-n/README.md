@@ -380,8 +380,8 @@ timpani-n before the next trial. Each attempt logs one `[RTU-P0]` line with
 `node_id`, `table_id`, `added_workloads`, `removed_workloads`,
 `planned_boundary_ns`, `actual_apply_ns`, `commit_work_ns`, `active_bank`,
 `shm_gen` and `result`/`reason`. The `-g` gpdata output does not follow Phase 0
-table changes. Linux target validation is still required; see the
-[Phase 0 plan](../doc/design/DDR-011-runtime-table-update-phase0/implementation_plan.md).
+table changes. Linux target validation is still required; see
+[DDR-011](../doc/design/DDR-011-runtime-table-update.md) (§9–§10).
 
 **Example:**
 ```bash
