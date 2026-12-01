@@ -59,7 +59,7 @@ private:
       std::string node_id;
       grpc::ServerReaderWriter<ControlCommand, NodeEvent>* stream;
       std::mutex write_mutex;  // Protect stream writes
-    };
+  };
 
     std::mutex nodes_mutex_;
     std::map<std::string, std::shared_ptr<ConnectedNode>> connected_nodes_;
