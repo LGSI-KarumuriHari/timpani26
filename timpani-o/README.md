@@ -271,12 +271,19 @@ baseline.
   A multiple or non-divisor H is rejected. CLEAR preserves E/H for later ADDs.
 - Limits: 32 unique tasks, 2048 slots, ASCII workload/task IDs of 1..15 bytes.
   Multiple CPUs are supported when they belong to the configured isolated CPU
-  set. CBS, MODIFY, multiple nodes, cross-core migration, changed E/H/CPU and
-  reused task identities across workloads are outside Phase 0.
-- Write failure, disconnect, unexpected ACK or recovery STOP stops subsequent
-  submissions until an externally re-established fresh trial. Existing fault
-  reporting and STOP forwarding stay enabled; STOP preserves the last confirmed
-  O model rather than pretending to complete a normal REMOVE.
+  set. A node started with `--runtime-table-update-phase0` cannot run L2 (CBS)
+  workloads at all (tables containing CBS entries or non-TT layers are rejected
+  and legacy apply callbacks are not installed), and CBS runtime state in
+  `cbs_map` is not carried over across BPF bank switches on `timpani-n` (shadow
+  CBS maps are cleared during staging; CBS bank migration is deferred to later
+  phases / DDR-008 follow-up work). MODIFY, multiple nodes, cross-core
+  migration, changed E/H/CPU and reused task identities across workloads are
+  also outside Phase 0.
+- Write failure, disconnect, unexpected ACK, or recovery STOP ACK timeout stops
+  the trial and rejects subsequent submissions until an externally
+  re-established fresh trial. Existing fault reporting and STOP forwarding stay
+  enabled; STOP preserves the last confirmed O model until a correlated
+  `TableApplied(success=true)` confirms removal.
 
 The two opt-in C++ connection methods are `SchedInfoServer::EnablePhase0` and
 `PushPendingTables`. Enable before either gRPC server starts; the orchestrator

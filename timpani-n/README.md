@@ -332,21 +332,29 @@ Options:
 ```
 
 `--runtime-table-update-phase0` is opt-in and should be paired with the same
-flag on timpani-o. Without it, the existing table path is unchanged. With it,
-timpani-n:
+flag on timpani-o. Without it, the existing table path is unchanged. With it:
 
-- checks each full table on the main non-RT loop before touching active state
-  (node ID, fixed epoch and hyperperiod, one isolated CPU, TT only, slot range,
-  ID/hash consistency, a single live PID per task, at most 32 tasks and 2048
-  slots) and rejects a failing table with `TableApplied(success=false)`;
-- preserves each retained workload's complete slot multiset (task identity,
-  offset, duration, deadline, CPU, current limit, layer and repetition count).
-  Changes are rejected before PID resolution or staging. Snapshot order
-  and slot ordinals may change; adding/removing whole workloads and CLEAR
-  remain supported;
-- rejects a full table that arrives while another is in progress (`busy`) and
-  every delta `update` command;
-- leaves the OS CPU affinity of removed tasks unchanged.
+- a node started with `--runtime-table-update-phase0` cannot run L2 (CBS)
+  workloads at all: tables with CBS entries or non-TT layers are rejected, and
+  the legacy table-apply and `RecoverySignal` eviction callbacks are not
+  installed (any incoming `RecoverySignal` is rejected in favor of `full_table`
+  replacement);
+- CBS runtime state in `cbs_map` is not carried over across BPF bank switches
+  (the shadow CBS map is cleared during staging; CBS bank migration is deferred
+  to later phases / DDR-008 follow-up work);
+- timpani-n checks each full table on the main non-RT loop before touching
+  active state (node ID, fixed epoch and hyperperiod, one isolated CPU, TT
+  only, slot range, ID/hash consistency, a single live PID per task, at most 32
+  tasks and 2048 slots) and rejects a failing table with
+  `TableApplied(success=false)`;
+- timpani-n preserves each retained workload's complete slot multiset (task
+  identity, offset, duration, deadline, CPU, current limit, layer and
+  repetition count). Changes are rejected before PID resolution or staging.
+  Snapshot order and slot ordinals may change; adding/removing whole workloads
+  and CLEAR remain supported;
+- timpani-n rejects a full table that arrives while another is in progress
+  (`busy`) and every delta `update` command;
+- timpani-n leaves the OS CPU affinity of removed tasks unchanged.
 
 An accepted table is staged in the inactive BPF bank. The resident RT thread
 of TimerMaster switches to it at a future boundary `T = E + kH`, after the old
@@ -361,14 +369,18 @@ slots end, and publishes the prepared SHM image there. timpani-n sends
   limits.
 
 A rejection before any active change returns `success=false` with the reason.
-A failure after the handover started is not acknowledged and the previous
-table is not restored. timpani-n logs `result=trial_failed` and disconnects,
-and timpani-o stops the trial. Restart timpani-n before the next trial. Each
-attempt logs one `[RTU-P0]` line with `node_id`, `table_id`,
-`added_workloads`, `removed_workloads`, `planned_boundary_ns`,
-`actual_apply_ns`, `active_bank`, `shm_gen` and `result`/`reason`. The `-g`
-gpdata output does not follow Phase 0 table changes. Linux target validation
-is still required; see the
+If a failure occurs after the handover has started (once `[G, T)` commit work
+begins—for example, if the non-RT coordinator is delayed past boundary `T` or a
+bank/slot update fails), **the RT thread stops firing all TT slots on the node,
+the SHM remains unpublished, and the TT gate stays closed, stopping all TT
+releases on the node until `timpani-n` is restarted (fail-stop)**. The failure
+is not acknowledged and the previous table is not restored: timpani-n logs
+`result=trial_failed` and disconnects, and timpani-o stops the trial. Restart
+timpani-n before the next trial. Each attempt logs one `[RTU-P0]` line with
+`node_id`, `table_id`, `added_workloads`, `removed_workloads`,
+`planned_boundary_ns`, `actual_apply_ns`, `commit_work_ns`, `active_bank`,
+`shm_gen` and `result`/`reason`. The `-g` gpdata output does not follow Phase 0
+table changes. Linux target validation is still required; see the
 [Phase 0 plan](../doc/design/DDR-011-runtime-table-update-phase0/implementation_plan.md).
 
 **Example:**
