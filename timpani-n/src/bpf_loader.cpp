@@ -369,7 +369,7 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
     }
 
     // TT slots: staged inactive (tt_runnable = 0, activation_ns = 0) so the
-    // bank is inert until apply_table_update() switches the active index.
+    // bank is inert until select_staged_bank() switches the active index.
     for (const auto& slot : prepared.slots) {
         TtSlotKey key = {.cpu = slot.cpu, .slot_idx = slot.slot_idx};
         TtSlotBpf bpf_slot = {};
@@ -387,7 +387,7 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
 
     // TaskMeta: one entry per prepared task, keyed by PID. Staged inactive
     // (tt_runnable = 0, activation_ns = 0) so the bank is inert until
-    // apply_table_update() switches the active index.
+    // select_staged_bank() switches the active index.
     std::map<uint64_t, const phase0::PreparedSlot*> slot_by_task;
     for (const auto& slot : prepared.slots) {
         slot_by_task.emplace(slot.task_id_hash, &slot);
@@ -425,22 +425,15 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
 
 void BpfLoader::apply_table_update() {
     if (!skel_) return;
-    int old = active_map_idx_;
+    int old = clamp_bank(active_map_idx_);
     swap_shadow_maps();
-    // Single handover step in kernel .bss. Callback-wide references pin and
-    // revalidate their selected bank before any lookup.
+    // Legacy/non-boundary compatibility switchover (DDR-011 D-P0-03).
+    // Phase 0 boundary handover uses select_staged_bank() instead.
     apply_handover(&skel_->bss->kernel_control, active_map_idx_);
-    cleanup_old_bank(old);
-}
-
-void BpfLoader::cleanup_old_bank(int old_bank) {
-    if (!skel_) return;
-    old_bank = clamp_bank(old_bank);
-    // Only clean once no BPF callback still references the old bank.
     if (__atomic_load_n(
-            &skel_->bss->kernel_control.bank_active_refs[old_bank],
+            &skel_->bss->kernel_control.bank_active_refs[old],
             __ATOMIC_ACQUIRE) == 0) {
-        clear_bank(old_bank);
+        clear_bank(old);
     }
 }
 

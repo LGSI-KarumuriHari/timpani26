@@ -494,16 +494,6 @@ static __always_inline struct CbsState* lookup_cbs(__u64 key, __u32 bank)
     return bpf_map_lookup_elem(&cbs_map_1, &key);
 }
 
-static __always_inline struct TtSlotBpf* lookup_tt_slot(struct TtSlotKey* key,
-                                                        __u32 bank)
-{
-    if (bank >= 2)
-        return NULL;
-    if (bank == 0)
-        return bpf_map_lookup_elem(&tt_table_map_0, key);
-    return bpf_map_lookup_elem(&tt_table_map_1, key);
-}
-
 static __always_inline void release_held_tt_tasks(__u32 bank, __u32 cpu)
 {
     struct bpf_iter_scx_dsq it;

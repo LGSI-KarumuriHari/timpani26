@@ -27,9 +27,10 @@ struct NPrepared;
 // Clamp a bank index to the valid range [0, 1].
 inline int clamp_bank(int idx) { return (idx >= 0 && idx <= 1) ? idx : 0; }
 
-// Apply the handover transition to a KernelControl: raise the TT gate (block
-// new TT dispatch), switch the active bank, then lower the gate. This is the
-// single logical handover step written to the kernel .bss (D-02).
+// Standalone non-boundary handover helper used by apply_table_update() and
+// host unit tests: raise the TT gate, switch the active bank, then lower the
+// gate. Phase 0 boundary handover keeps the gate closed across [G, T) via
+// BpfLoader::select_staged_bank() and reopens it from the RT thread at T.
 inline void apply_handover(::KernelControl* kc, int shadow_bank) {
     if (!kc) return;
     kc->tt_handover_gate = 1;
@@ -84,7 +85,10 @@ public:
 
     int get_fault_ringbuf_fd() const;
 
-    // Shadow Map Swapping for hot updates
+    // Shadow Map Swapping for hot updates.
+    // apply_table_update() is preserved as a legacy/non-boundary compatibility
+    // entrypoint (DDR-011 D-P0-03); Phase 0 boundary handover uses
+    // select_staged_bank() while keeping tt_handover_gate closed until T.
     void swap_shadow_maps();
     int get_active_map_idx() const;
     int get_shadow_map_idx() const;
@@ -95,7 +99,8 @@ public:
     // writes the prepared TT slots / TaskMeta (tt_runnable=0, activation_ns=0)
     // / CBS states. On any failure the shadow bank is re-cleared (no residual)
     // and false is returned; the active bank is never touched. Call
-    // apply_table_update() at the boundary to switch the active bank.
+    // select_staged_bank() during the [G, T) handover window to switch the
+    // active bank.
     bool stage_table(const phase0::NPrepared& prepared);
 
     // P0-T04: the shared .bss control area (handover gate, active bank,
@@ -123,10 +128,8 @@ private:
     int cbs_fd() const;
     int task_meta_fd() const;
 
-    // P0-T03: clear all config entries in a bank; clean the old bank only after
-    // handover and once its kernel references have drained to zero.
+    // P0-T03: clear all config entries in a bank.
     bool clear_bank(int bank);
-    void cleanup_old_bank(int old_bank);
     bool kick_tt_cpu(uint32_t cpu);
     bool tt_held_count(uint32_t cpu, uint64_t& count) const;
     bool tt_retired_count(uint32_t cpu, uint64_t& count) const;
