@@ -283,6 +283,7 @@ TEST_F(Phase0AttemptTest, LogCarriesTheEvidenceFields)
     EXPECT_TRUE(
         contains(result.log,
                  " actual_apply_ns=" + std::to_string(target + kApplyDelayNs)));
+    EXPECT_TRUE(contains(result.log, " commit_work_ns="));
     EXPECT_TRUE(contains(result.log, " active_bank=1 shm_gen=6 "));
     EXPECT_TRUE(contains(result.log, " result=applied"));
     EXPECT_FALSE(contains(result.log, " reason="));

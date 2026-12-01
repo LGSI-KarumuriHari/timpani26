@@ -187,6 +187,7 @@ enum class ArmOutcome {
 struct ArmResult {
     ArmOutcome outcome = ArmOutcome::kRejected;
     uint64_t boundary_ns = 0;
+    uint64_t commit_work_ns = 0;  // elapsed non-RT [G, T) commit work
     uint32_t shm_generation = 0;  // stable generation published at T
     std::string error;
 };
@@ -220,6 +221,7 @@ struct ApplyResult {
     uint64_t token = 0;
     uint64_t planned_boundary_ns = 0;
     uint64_t actual_apply_ns = 0;
+    uint64_t commit_work_ns = 0;
     uint32_t shm_generation = 0;
     int active_bank = -1;
     std::string error;

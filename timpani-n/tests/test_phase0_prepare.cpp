@@ -392,6 +392,23 @@ TEST_F(Phase0PrepareTest, RejectsCbsEntries)
     expect_reject(table, "CBS entries");
 }
 
+TEST_F(Phase0PrepareTest, RejectsCbsAndNonTtLayerInCpuLessPartition)
+{
+    Table cbs_table = make_table();
+    cbs_table.mutable_partitions(0)->mutable_cpuset()->clear_cpus();
+    auto* cbs =
+        cbs_table.mutable_partitions(0)->mutable_layers(0)->add_cbs_entries();
+    cbs->set_workload_id("wlA");
+    cbs->set_task_id("taskA");
+    expect_reject(cbs_table, "CBS entries");
+
+    Table ed_table = make_table();
+    ed_table.mutable_partitions(0)->mutable_cpuset()->clear_cpus();
+    ed_table.mutable_partitions(0)->mutable_layers(0)->set_model(
+        timpani::node::v1::EVENT_DRIVEN);
+    expect_reject(ed_table, "non-TT layer");
+}
+
 TEST_F(Phase0PrepareTest, RejectsMultiCpuPartitionsAndSlotCpuMismatch)
 {
     Table slots = make_table();

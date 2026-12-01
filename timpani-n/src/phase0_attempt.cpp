@@ -110,7 +110,8 @@ AttemptResult run_attempt(const Table& table, const NodeEnvironment& env,
     ApplyResult applied;
     const bool ok = port.apply(prepared, applied);
     log << " planned_boundary_ns=" << applied.planned_boundary_ns
-        << " actual_apply_ns=" << applied.actual_apply_ns;
+        << " actual_apply_ns=" << applied.actual_apply_ns
+        << " commit_work_ns=" << applied.commit_work_ns;
     if (!ok) {
         return finish(log,
                       applied.rejected ? AttemptOutcome::kRejected

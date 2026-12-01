@@ -95,6 +95,11 @@ public:
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         service.phase0_->next_table_id = std::numeric_limits<uint64_t>::max();
     }
+    static void SetRecoveryStopAckTimeout(SchedInfoServiceImpl& service,
+                                          std::chrono::milliseconds timeout) {
+        std::lock_guard<std::mutex> lock(service.phase0_->mutex);
+        service.phase0_->recovery_stop_ack_timeout = timeout;
+    }
     static std::unique_lock<std::mutex> Lock(SchedInfoServiceImpl& service) {
         return std::unique_lock<std::mutex>(service.phase0_->mutex);
     }
@@ -689,6 +694,42 @@ TEST_F(Phase0Test, RecoveryStopFailsWithoutConfirmedRemoval)
     EXPECT_FALSE(server_->RemoveWorkload("W1", nullptr, false));
     EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
     EXPECT_EQ(Confirmed().SerializeAsString(), before);
+}
+
+TEST_F(Phase0Test, RecoveryStopTimeoutStopsTrialAndBlocksLateAckPromotion)
+{
+    Seed();
+    const auto before = Confirmed().SerializeAsString();
+    Phase0TestPeer::SetRecoveryStopAckTimeout(Service(),
+                                              std::chrono::milliseconds(50));
+    std::string resolved;
+    auto stop = std::async(std::launch::async, [&] {
+        return server_->RemoveWorkload("W2", &resolved, false);
+    });
+    ASSERT_TRUE(wait_until([&] { return Phase0TestPeer::Pending(Service()); }));
+    const auto removed = Send();
+    EXPECT_TRUE(slots(removed, "W2").empty());
+
+    // Do not ACK before the timeout expires: Pullpiri receives failure and the
+    // trial transitions to stopped so the unverified attempt cannot be promoted.
+    EXPECT_FALSE(stop.get());
+    EXPECT_EQ(resolved, "W2");
+    EXPECT_TRUE(Phase0TestPeer::Stopped(Service()));
+    EXPECT_EQ(Confirmed().SerializeAsString(), before);
+
+    // A late positive ACK must not promote removal after failure was reported.
+    // Closing the stream after writing guarantees the server processed the ACK.
+    WriteAck(removed.table_id(), true);
+    ASSERT_TRUE(stream_->WritesDone());
+    stream_->Finish();
+    stream_.reset();
+    ASSERT_TRUE(wait_until([&] { return orchestrator_.get_connected_node_ids().empty(); }));
+    EXPECT_EQ(Confirmed().SerializeAsString(), before);
+    EXPECT_TRUE(Phase0TestPeer::Stopped(Service()));
+
+    // Subsequent submissions fail as stopped rather than hanging as busy.
+    EXPECT_EQ(Add(w3()), -1);
+    EXPECT_FALSE(server_->RemoveWorkload("W1", nullptr, true));
 }
 
 TEST_F(Phase0Test, RecoveryStopRejectsMutexContentionWithoutWaiting)

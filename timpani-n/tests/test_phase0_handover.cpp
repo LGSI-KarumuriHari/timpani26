@@ -188,6 +188,7 @@ class World final : public p0::RtPlatform, public p0::CoordinatorPort
     bool set_tt_gate(bool closed) override
     {
         set_gate(closed);
+        if (!closed && on_gate_reopen) on_gate_reopen();
         return closed || !fail_gate_reopen;
     }
     bool select_staged_bank() override
@@ -232,6 +233,7 @@ class World final : public p0::RtPlatform, public p0::CoordinatorPort
     int selects = 0;
     int idle_calls = 0;
     std::function<bool(uint64_t)> idle_fn;
+    std::function<void()> on_gate_reopen;
     std::vector<Fire> fires;
     std::vector<std::pair<uint64_t, bool>> gate_log;
     std::vector<std::pair<uint64_t, uint64_t>> slot_resets;
@@ -582,6 +584,166 @@ TEST_F(HandoverTest, GateRaceRollsBackWithoutTouchingTheShmOrBank)
     EXPECT_EQ(world_.gate_log[5], std::make_pair(t2, false));
     EXPECT_EQ(world_.selects, 2);       // one bank switch for B
     EXPECT_EQ(generation(), base + 2);  // one publication for B
+}
+
+TEST_F(HandoverTest, GateRaceDrainCrossingBoundaryRetriesInsteadOfFailing)
+{
+    const uint64_t t0 = install_a();
+    const uint64_t t1 = t0 + kH;
+    const uint64_t t2 = t0 + 2 * kH;
+    const uint32_t base = generation();
+    int idle_checks = 0;
+    world_.idle_fn = [&idle_checks](uint64_t) { return ++idle_checks != 2; };
+    bool delayed_once = false;
+    world_.on_gate_reopen = [&] {
+        if (!delayed_once) {
+            delayed_once = true;
+            // Simulate a rollback drain that crosses boundary T1. Because the
+            // coordinator releases kCommitting -> kIdle before reopening and
+            // draining, the RT thread must keep firing table A across T1 and
+            // arm_handover must retry cleanly at T2 instead of failing.
+            world_.run_until(t1 + kMs / 2);
+        }
+    };
+
+    const Outcome out = apply(prepared(kTableB));
+    ASSERT_EQ(out.arm.outcome, p0::ArmOutcome::kReady) << out.arm.error;
+    ASSERT_TRUE(out.done.applied) << out.done.error;
+    EXPECT_EQ(out.arm.boundary_ns, t2);
+    EXPECT_FALSE(world_.engine.failed());
+    EXPECT_EQ(world_.selects, 2);
+    EXPECT_EQ(generation(), base + 2);
+}
+
+TEST_F(HandoverTest, CommitWorkDurationIsRecordedOnArm)
+{
+    install_a();
+    world_.select_cost = 250000;  // 250 us simulated [G, T) commit work
+
+    const Outcome out = apply(prepared(kTableB));
+    ASSERT_EQ(out.arm.outcome, p0::ArmOutcome::kReady) << out.arm.error;
+    ASSERT_TRUE(out.done.applied) << out.done.error;
+    EXPECT_EQ(out.arm.commit_work_ns, 250000u);
+}
+
+TEST_F(HandoverTest, PrepareToHandoverPreservesRetainedShmIndexAndRejectsRemovedTask)
+{
+    using Table = timpani::node::v1::HierarchicalScheduleTable;
+    auto make_proto_table = [](const std::string& id) {
+        Table table;
+        table.set_node_id("node-a");
+        table.set_table_id(id);
+        table.set_epoch_ns(kEpoch);
+        table.set_hyperperiod_us(kHyperperiodUs);
+        auto* part = table.add_partitions();
+        part->set_partition_id("p0");
+        part->mutable_cpuset()->add_cpus(kCpu);
+        part->mutable_cpuset()->set_isolated(true);
+        auto* layer = part->add_layers();
+        layer->set_layer_index(0);
+        layer->set_model(timpani::node::v1::TIME_TRIGGERED);
+        return table;
+    };
+    auto add_proto_slot = [](Table& table, const std::string& wl,
+                             const std::string& task, uint32_t offset_us,
+                             uint32_t dur_us) {
+        auto* slot = table.mutable_partitions(0)->mutable_layers(0)->add_tt_slots();
+        slot->set_workload_id(wl);
+        slot->set_task_id(task);
+        slot->set_offset_us(offset_us);
+        slot->set_duration_us(dur_us);
+        slot->set_deadline_us(dur_us);
+        slot->set_cpu(kCpu);
+        slot->set_workload_id_hash(hash_of(wl));
+        slot->set_task_id_hash(hash_of(task));
+        slot->set_current_limit(3);
+    };
+
+    p0::NodeEnvironment env;
+    env.node_id = "node-a";
+    env.isolated_cpu_mask = 1ULL << kCpu;
+    const std::map<std::string, int32_t> stable_pids = {
+        {"taskA", 200}, {"taskB", 201}, {"taskC", 202}, {"taskD", 203}};
+    env.resolve_pids = [&stable_pids](const std::set<std::string>& names) {
+        std::map<std::string, std::vector<int32_t>> found;
+        for (const auto& name : names) {
+            auto it = stable_pids.find(name);
+            if (it != stable_pids.end()) found[name] = {it->second};
+        }
+        return found;
+    };
+
+    // Table 1: taskA (wlA), taskB (wlB), taskC (wlA).
+    Table t1 = make_proto_table("t1");
+    add_proto_slot(t1, "wlA", "taskA", 0, 1000);
+    add_proto_slot(t1, "wlB", "taskB", 2000, 1000);
+    add_proto_slot(t1, "wlA", "taskC", 4000, 1000);
+
+    p0::ActiveBaseline baseline;
+    env.now_ns = kEpoch + 5 * kMs;
+    env.shm_generation = generation();
+    p0::NPrepared prep1;
+    std::string error;
+    ASSERT_TRUE(p0::prepare_table(t1, baseline, env, prep1, error)) << error;
+    const Outcome out1 = apply(prep1);
+    ASSERT_TRUE(out1.done.applied) << out1.arm.error << out1.done.error;
+    baseline = p0::baseline_from(prep1);
+
+    const uint32_t idx_a = prep1.tasks.at(hash_of("taskA")).shm_index;
+    const uint32_t idx_b = prep1.tasks.at(hash_of("taskB")).shm_index;
+    const uint32_t idx_c = prep1.tasks.at(hash_of("taskC")).shm_index;
+    // Advance past t1's last slot (4ms + 1ms = 5ms) within its first hyperperiod
+    // so prep2 switches at the very next boundary without an extra t1 cycle.
+    world_.run_until(out1.arm.boundary_ns + 6 * kMs);
+    EXPECT_EQ(world_.shm.tasks[idx_a].counter, 1u);
+    EXPECT_EQ(world_.shm.tasks[idx_b].counter, 1u);
+    EXPECT_EQ(world_.shm.tasks[idx_c].counter, 1u);
+
+    // Table 2: remove wlB/taskB, retain wlA/taskA & taskC (reordered), add wlC/taskD.
+    Table t2 = make_proto_table("t2");
+    add_proto_slot(t2, "wlC", "taskD", 6000, 1000);
+    add_proto_slot(t2, "wlA", "taskC", 4000, 1000);
+    add_proto_slot(t2, "wlA", "taskA", 0, 1000);
+
+    env.now_ns = world_.now;
+    env.shm_generation = generation();
+    p0::NPrepared prep2;
+    ASSERT_TRUE(p0::prepare_table(t2, baseline, env, prep2, error)) << error;
+    EXPECT_EQ(prep2.tasks.at(hash_of("taskA")).shm_index, idx_a);
+    EXPECT_EQ(prep2.tasks.at(hash_of("taskC")).shm_index, idx_c);
+    const uint32_t idx_d = prep2.tasks.at(hash_of("taskD")).shm_index;
+
+    const Outcome out2 = apply(prep2);
+    ASSERT_TRUE(out2.done.applied) << out2.arm.error << out2.done.error;
+    EXPECT_EQ(out2.arm.boundary_ns, out1.arm.boundary_ns + kH);
+
+    // Validate published SHM snapshot as libttsched does.
+    uint32_t snap_gen = 0;
+    int magic_ok = 0;
+    int version_ok = 0;
+    ASSERT_EQ(ttsched_shm_read_begin(&world_.shm, &snap_gen, &magic_ok,
+                                     &version_ok),
+              1);
+    EXPECT_EQ(magic_ok, 1);
+    EXPECT_EQ(version_ok, 1);
+    EXPECT_STREQ(const_cast<const char*>(world_.shm.tasks[idx_a].name), "taskA");
+    EXPECT_STREQ(const_cast<const char*>(world_.shm.tasks[idx_c].name), "taskC");
+    EXPECT_STREQ(const_cast<const char*>(world_.shm.tasks[idx_d].name), "taskD");
+    EXPECT_EQ(world_.shm.tasks[idx_b].name[0], '\0');
+    // taskA (offset 0) already fired its first post-handover slot at boundary T,
+    // while taskC (offset 4ms) retains its pre-handover counter unchanged.
+    EXPECT_EQ(world_.shm.tasks[idx_a].counter, 2u);
+    EXPECT_EQ(world_.shm.tasks[idx_c].counter, 1u);
+    EXPECT_EQ(world_.shm.tasks[idx_d].counter, 0u);
+    ASSERT_EQ(ttsched_shm_read_validate(&world_.shm, snap_gen), 1);
+
+    // Rest of the post-handover hyperperiod fires taskC and taskD at their
+    // expected indices and never fires the removed taskB.
+    world_.run_until(out2.arm.boundary_ns + kH - 1);
+    EXPECT_EQ(world_.shm.tasks[idx_a].counter, 2u);
+    EXPECT_EQ(world_.shm.tasks[idx_c].counter, 2u);
+    EXPECT_EQ(world_.shm.tasks[idx_d].counter, 1u);
+    EXPECT_EQ(world_.shm.tasks[idx_b].counter, 1u);
 }
 
 TEST_F(HandoverTest, GateRaceDrainFailureStopsTheTrial)

@@ -530,12 +530,13 @@ static __always_inline void release_held_tt_tasks(__u32 bank, __u32 cpu)
                 if (scx_bpf_dispatch_from_dsq(
                         &it, p, SCX_DSQ_LOCAL_ON | assigned_cpu,
                         SCX_ENQ_PREEMPT)) {
-                    if (resolve_tt_held(pid)) {
-                        scx_bpf_kick_cpu(assigned_cpu, SCX_KICK_PREEMPT);
-                        continue;
-                    }
+                    if (!resolve_tt_held(pid))
+                        __sync_fetch_and_add(&tt_hold_failure_count, 1);
+                    scx_bpf_kick_cpu(assigned_cpu, SCX_KICK_PREEMPT);
+                    continue;
                 }
                 __sync_fetch_and_add(&tt_hold_failure_count, 1);
+                continue;
             }
         }
         if (retire_tt_held(pid)) {

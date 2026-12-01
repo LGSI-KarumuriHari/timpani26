@@ -516,67 +516,79 @@ int main(int argc, char** argv)
         //   prioritized because it occurs immediately upon detection, while
         //   eviction requires a round-trip through Pullpiri.
         // ===================================================================
-        node_client.set_recovery_callback([&timer_master, &bpf_loader, &workload_to_pids, &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys, &workload_hash_to_id, &workload_map_mutex,
-                                           &table_apply_mutex,
-                                           &fault_monitor](const auto& recovery_signal) {
-            std::cout << "[main] Received recovery signal for workload: " << recovery_signal.workload_id()
-                      << " action: " << recovery_signal.action() << std::endl;
-            if (recovery_signal.action() == timpani::node::v1::RecoverySignal::ACTION_STOP) {
-                std::lock_guard<std::mutex> apply_lock(table_apply_mutex);
-                std::lock_guard<std::mutex> lock(workload_map_mutex);
-                std::string wid = recovery_signal.workload_id();
-                if (workload_to_pids.find(wid) == workload_to_pids.end()) {
-                    for (const auto& [hash_val, name_str] : workload_hash_to_id) {
-                        if (std::to_string(hash_val) == wid ||
-                            (wid.rfind("0x", 0) == 0 && std::stoull(wid, nullptr, 16) == hash_val)) {
-                            wid = name_str;
-                            std::cout << "[main] Resolved hashed recovery signal workload ID to '" << wid << "'" << std::endl;
-                            break;
+        if (runtime_options.runtime_table_update_phase0) {
+            // DDR-011 Phase 0 does not use RecoverySignal; removal goes only
+            // through full_table replacement so active BPF state is never
+            // edited outside a boundary handover attempt.
+            node_client.set_recovery_callback([](const auto& recovery_signal) {
+                std::cerr << "[main] Phase 0 rejects RecoverySignal (workload="
+                          << recovery_signal.workload_id()
+                          << ", action=" << recovery_signal.action()
+                          << "); use full_table replacement" << std::endl;
+            });
+        } else {
+            node_client.set_recovery_callback([&timer_master, &bpf_loader, &workload_to_pids, &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys, &workload_hash_to_id, &workload_map_mutex,
+                                               &table_apply_mutex,
+                                               &fault_monitor](const auto& recovery_signal) {
+                std::cout << "[main] Received recovery signal for workload: " << recovery_signal.workload_id()
+                          << " action: " << recovery_signal.action() << std::endl;
+                if (recovery_signal.action() == timpani::node::v1::RecoverySignal::ACTION_STOP) {
+                    std::lock_guard<std::mutex> apply_lock(table_apply_mutex);
+                    std::lock_guard<std::mutex> lock(workload_map_mutex);
+                    std::string wid = recovery_signal.workload_id();
+                    if (workload_to_pids.find(wid) == workload_to_pids.end()) {
+                        for (const auto& [hash_val, name_str] : workload_hash_to_id) {
+                            if (std::to_string(hash_val) == wid ||
+                                (wid.rfind("0x", 0) == 0 && std::stoull(wid, nullptr, 16) == hash_val)) {
+                                wid = name_str;
+                                std::cout << "[main] Resolved hashed recovery signal workload ID to '" << wid << "'" << std::endl;
+                                break;
+                            }
                         }
                     }
-                }
-                std::cout << "[main] Evicting workload " << wid << std::endl;
+                    std::cout << "[main] Evicting workload " << wid << std::endl;
 
-                auto pids_it = workload_to_pids.find(wid);
-                if (pids_it != workload_to_pids.end()) {
-                    cpu_set_t full_mask;
-                    CPU_ZERO(&full_mask);
-                    for (int i = 0; i < CPU_SETSIZE; ++i) {
-                        CPU_SET(i, &full_mask);
+                    auto pids_it = workload_to_pids.find(wid);
+                    if (pids_it != workload_to_pids.end()) {
+                        cpu_set_t full_mask;
+                        CPU_ZERO(&full_mask);
+                        for (int i = 0; i < CPU_SETSIZE; ++i) {
+                            CPU_SET(i, &full_mask);
+                        }
+                        for (pid_t pid : pids_it->second) {
+                            sched_setaffinity(pid, sizeof(full_mask), &full_mask);
+                            bpf_loader.delete_task_meta(pid);
+                            std::cout << "[main] Evicted PID " << pid << " from Time-Triggered / CBS Execution Domain." << std::endl;
+                        }
+                        workload_to_pids.erase(pids_it);
                     }
-                    for (pid_t pid : pids_it->second) {
-                        sched_setaffinity(pid, sizeof(full_mask), &full_mask);
-                        bpf_loader.delete_task_meta(pid);
-                        std::cout << "[main] Evicted PID " << pid << " from Time-Triggered / CBS Execution Domain." << std::endl;
-                    }
-                    workload_to_pids.erase(pids_it);
-                }
 
-                auto slots_it = workload_to_slots.find(wid);
-                if (slots_it != workload_to_slots.end()) {
-                    for (const auto& key : slots_it->second) {
-                        bpf_loader.delete_tt_slot(key);
-                        std::cout << "[main] Deleted TT slot [cpu=" << key.cpu << " idx=" << key.slot_idx << "] from BPF." << std::endl;
+                    auto slots_it = workload_to_slots.find(wid);
+                    if (slots_it != workload_to_slots.end()) {
+                        for (const auto& key : slots_it->second) {
+                            bpf_loader.delete_tt_slot(key);
+                            std::cout << "[main] Deleted TT slot [cpu=" << key.cpu << " idx=" << key.slot_idx << "] from BPF." << std::endl;
+                        }
+                        workload_to_slots.erase(slots_it);
                     }
-                    workload_to_slots.erase(slots_it);
-                }
 
-                auto hash_it = workload_to_hash.find(wid);
-                if (hash_it != workload_to_hash.end()) {
-                    timer_master.remove_workload(hash_it->second);
-                    workload_to_hash.erase(hash_it);
-                }
-
-                auto cbs_it = workload_to_cbs_keys.find(wid);
-                if (cbs_it != workload_to_cbs_keys.end()) {
-                    for (const auto& key : cbs_it->second) {
-                        bpf_loader.delete_cbs_state(key);
-                        std::cout << "[main] Deleted CBS state [key=0x" << std::hex << key << std::dec << "] from BPF." << std::endl;
+                    auto hash_it = workload_to_hash.find(wid);
+                    if (hash_it != workload_to_hash.end()) {
+                        timer_master.remove_workload(hash_it->second);
+                        workload_to_hash.erase(hash_it);
                     }
-                    workload_to_cbs_keys.erase(cbs_it);
+
+                    auto cbs_it = workload_to_cbs_keys.find(wid);
+                    if (cbs_it != workload_to_cbs_keys.end()) {
+                        for (const auto& key : cbs_it->second) {
+                            bpf_loader.delete_cbs_state(key);
+                            std::cout << "[main] Deleted CBS state [key=0x" << std::hex << key << std::dec << "] from BPF." << std::endl;
+                        }
+                        workload_to_cbs_keys.erase(cbs_it);
+                    }
                 }
-            }
-        });
+            });
+        }
 
         // Fault callback: invoked only when a task's cumulative dmiss exceeds
         // its current_limit (threshold filtering is done inside FaultMonitor).

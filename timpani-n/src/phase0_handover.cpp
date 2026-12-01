@@ -406,30 +406,32 @@ ArmResult arm_handover(HandoverState& state, CoordinatorPort& port,
         // Re-checked after the store so that the RT thread, which reaches the
         // boundary later, is guaranteed to see the commit.
         bool roll_back = port.now_ns() + config.margin_ns > boundary;
-        bool gate_reopened = true;
+        bool gate_attempted = false;
         if (!roll_back) {
-            roll_back = !port.set_tt_gate(true);
+            gate_attempted = true;
             // A TT activation that raced with the gate is still visible here.
-            roll_back = roll_back || !tt_idle();
-            if (roll_back) gate_reopened = port.set_tt_gate(false);
+            roll_back = !port.set_tt_gate(true) || !tt_idle();
         }
         if (roll_back) {
-            if (!gate_reopened) {
-                state.phase.store(Phase::kFailed, std::memory_order_release);
-                return failed("held TT tasks did not drain on rollback",
-                              boundary);
-            }
+            // Release kCommitting back to kIdle before reopening/draining so a
+            // rollback drain that crosses T does not turn into a trial failure.
             Phase expected = Phase::kCommitting;
             if (!state.phase.compare_exchange_strong(
                     expected, Phase::kIdle, std::memory_order_acq_rel)) {
                 return failed("boundary reached while committing", boundary);
             }
             state.context.store(nullptr, std::memory_order_relaxed);
+            if (gate_attempted && !port.set_tt_gate(false)) {
+                state.phase.store(Phase::kFailed, std::memory_order_release);
+                return failed("held TT tasks did not drain on rollback",
+                              boundary);
+            }
             port.sleep_until(boundary);
             continue;
         }
 
         // [G, T): invalidate the SHM, write the image, select the new bank.
+        const uint64_t commit_start_ns = port.now_ns();
         const uint32_t publishing = ttsched_shm_begin_publish(shm);
         write_shm_image(shm, prepared.shm, owners);
         state.shm_publishing.store(publishing, std::memory_order_relaxed);
@@ -451,20 +453,30 @@ ArmResult arm_handover(HandoverState& state, CoordinatorPort& port,
                 }
             }
         }
+        const uint64_t commit_end_ns = port.now_ns();
+        const uint64_t commit_work_ns =
+            commit_end_ns >= commit_start_ns ? commit_end_ns - commit_start_ns
+                                             : 0;
         Phase expected = Phase::kCommitting;
         if (!error.empty()) {
             state.phase.compare_exchange_strong(expected, Phase::kFailed,
                                                 std::memory_order_acq_rel);
-            return failed(error, boundary);
+            ArmResult res = failed(error, boundary);
+            res.commit_work_ns = commit_work_ns;
+            return res;
         }
         if (!state.phase.compare_exchange_strong(expected, Phase::kReady,
                                                  std::memory_order_acq_rel)) {
-            return failed("the boundary passed before the handover was ready",
-                          boundary);
+            ArmResult res =
+                failed("the boundary passed before the handover was ready",
+                       boundary);
+            res.commit_work_ns = commit_work_ns;
+            return res;
         }
         ArmResult ready;
         ready.outcome = ArmOutcome::kReady;
         ready.boundary_ns = boundary;
+        ready.commit_work_ns = commit_work_ns;
         ready.shm_generation = publishing + 1u;
         return ready;
     }

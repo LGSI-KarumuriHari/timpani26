@@ -18,8 +18,6 @@ namespace {
 // Effective Phase 0 limits: N's TT map and libttsched's task array.
 constexpr size_t kMaxTtSlots = 2048;
 constexpr size_t kMaxTasks = 32;
-// SRS-011 REQ-RTU-F-032 default ACK wait; bounds the recovery STOP reply.
-constexpr auto kRecoveryStopAckTimeout = std::chrono::seconds(5);
 
 bool valid_identifier(const std::string& value)
 {
@@ -533,14 +531,19 @@ void SchedInfoServiceImpl::HandlePhase0Ack(
     state.settled.notify_all();
 }
 
-void SchedInfoServiceImpl::AbortPhase0(Phase0State& state, const std::string& reason)
+void SchedInfoServiceImpl::AbortPhase0Locked(Phase0State& state, const std::string& reason)
 {
-    std::lock_guard<std::mutex> lock(state.mutex);
     state.stopped = true;
     TLOG_ERROR("[RTU-P0] node_id=", state.node_id, " table_id=",
                state.attempt ? state.attempt->candidate.table.table_id() : "",
                " result=trial_failed reason=", reason);
     state.settled.notify_all();
+}
+
+void SchedInfoServiceImpl::AbortPhase0(Phase0State& state, const std::string& reason)
+{
+    std::lock_guard<std::mutex> lock(state.mutex);
+    AbortPhase0Locked(state, reason);
 }
 
 bool SchedInfoServiceImpl::RemovePhase0Workload(
@@ -586,9 +589,15 @@ bool SchedInfoServiceImpl::RemovePhase0Workload(
     if (trigger_push) return true;
     std::unique_lock<std::mutex> lock(state.mutex);
     const bool settled = state.settled.wait_for(
-        lock, kRecoveryStopAckTimeout, [&state, &completion] {
+        lock, state.recovery_stop_ack_timeout, [&state, &completion] {
             return state.stopped || completion->completed;
         });
+    if (!settled) {
+        // An unacknowledged STOP attempt leaves node state unverified; stop
+        // the trial so a late ACK cannot promote removal after reporting
+        // failure to Pullpiri, and subsequent requests fail as stopped.
+        AbortPhase0Locked(state, "recovery STOP ACK timeout; outcome unverified");
+    }
     const bool removed = settled && !state.stopped && completion->completed &&
                          completion->success;
     const char* reply = removed ? "confirmed" : settled ? "failed" : "timeout";

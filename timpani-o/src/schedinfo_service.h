@@ -6,6 +6,7 @@
 #ifndef SCHEDINFO_SERVICE_H
 #define SCHEDINFO_SERVICE_H
 
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -94,6 +95,8 @@ class SchedInfoServiceImpl final : public SchedInfoService::Service
         uint64_t next_table_id = 1;
         bool changed = false;
         bool stopped = false;
+        // SRS-011 REQ-RTU-F-032 default ACK wait; bounds recovery STOP reply.
+        std::chrono::milliseconds recovery_stop_ack_timeout{5000};
         // Notified when an attempt settles (ACK or abort); recovery STOP waits on it.
         std::condition_variable settled;
     };
@@ -114,6 +117,7 @@ class SchedInfoServiceImpl final : public SchedInfoService::Service
                               std::string* resolved_id, bool trigger_push);
     static void HandlePhase0Ack(Phase0State& state, const std::string& node_id,
                                 const timpani::node::v1::TableApplied& applied);
+    static void AbortPhase0Locked(Phase0State& state, const std::string& reason);
     static void AbortPhase0(Phase0State& state, const std::string& reason);
     static const char* Phase0OperationName(Phase0Operation operation);
 

@@ -723,6 +723,7 @@ bool TimerMaster::apply_phase0_table(const phase0::NPrepared& prepared,
         phase0_state_, port, ttsched_shm_, phase0_active_.get(), *next,
         prepared, phase0_owners_);
     result.planned_boundary_ns = armed.boundary_ns;
+    result.commit_work_ns = armed.commit_work_ns;
     if (armed.outcome == phase0::ArmOutcome::kRejected) {
         return reject(armed.error);
     }

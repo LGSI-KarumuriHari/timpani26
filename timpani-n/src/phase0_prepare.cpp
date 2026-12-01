@@ -305,8 +305,15 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
     size_t slot_count = 0;
     for (const auto& partition : table.partitions()) {
         bool has_slots = false;
-        for (const auto& layer : partition.layers())
+        for (const auto& layer : partition.layers()) {
+            if (layer.model() != timpani::node::v1::TIME_TRIGGERED) {
+                return fail(error, "non-TT layer is outside Phase 0");
+            }
+            if (layer.cbs_entries_size() > 0) {
+                return fail(error, "CBS entries are outside Phase 0");
+            }
             has_slots = has_slots || layer.tt_slots_size() != 0;
+        }
         if (partition.cpuset().cpus_size() == 0 && !has_slots) continue;
         if (!partition.cpuset().isolated() ||
             partition.cpuset().cpus_size() != 1) {
@@ -316,12 +323,6 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
         const uint32_t partition_cpu = partition.cpuset().cpus(0);
         cpus.insert(partition_cpu);
         for (const auto& layer : partition.layers()) {
-            if (layer.model() != timpani::node::v1::TIME_TRIGGERED) {
-                return fail(error, "non-TT layer is outside Phase 0");
-            }
-            if (layer.cbs_entries_size() > 0) {
-                return fail(error, "CBS entries are outside Phase 0");
-            }
             slot_count += static_cast<size_t>(layer.tt_slots_size());
             if (slot_count > kMaxTtSlots) {
                 return fail(error, "TT slot capacity exceeds 2048");

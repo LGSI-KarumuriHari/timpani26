@@ -342,6 +342,7 @@ if(BUILD_TESTS)
     add_executable(test_phase0_handover
         tests/test_phase0_handover.cpp
         src/phase0_handover.cpp
+        src/phase0_prepare.cpp
         ${NODE_CONTROL_PROTO_SRC}
     )
     target_include_directories(test_phase0_handover PRIVATE
@@ -354,6 +355,9 @@ if(BUILD_TESTS)
         protobuf::libprotobuf
         pthread
     )
+    if(NOT APPLE)
+        target_link_libraries(test_phase0_handover rt)
+    endif()
 
     add_test(NAME Phase0HandoverTest COMMAND test_phase0_handover)
     set_tests_properties(Phase0HandoverTest PROPERTIES TIMEOUT 60)
