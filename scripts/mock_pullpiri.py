@@ -31,6 +31,26 @@ import grpc
 
 DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "mock_pullpiri.yaml")
 
+STUB_REGEN_HINT = (
+    "Regenerate them from timpani-o/proto/schedinfo.proto "
+    "with scripts/gen_proto_stubs.sh."
+)
+WORKLOAD_KEYS = frozenset({"workload_id", "temporal_class", "tasks"})
+TASK_KEYS = frozenset(
+    {
+        "name",
+        "priority",
+        "policy",
+        "cpu_affinity",
+        "period",
+        "release_time",
+        "runtime",
+        "deadline",
+        "node_id",
+        "max_dmiss",
+    }
+)
+
 
 def parse_sched_policy(policy_name: str) -> int:
     policy_map = {
@@ -44,12 +64,26 @@ def parse_sched_policy(policy_name: str) -> int:
         raise ValueError(f"Unsupported policy '{policy_name}'") from exc
 
 
-def parse_temporal_class(class_name: str) -> int:
-    if not hasattr(schedinfo_pb2, "TEMPORAL_PERIODIC"):
+def require_stub_field(message, field_name: str) -> None:
+    """Fail when the generated stub is older than the YAML fields this mock sends."""
+    if field_name not in message.DESCRIPTOR.fields_by_name:
         raise ValueError(
-            "temporal_class is not available in the generated schedinfo_pb2 stubs"
+            f"'{field_name}' is missing from the generated schedinfo_pb2 stubs. "
+            f"{STUB_REGEN_HINT}"
         )
 
+
+def reject_unknown_keys(section: str, cfg: dict, known_keys: frozenset) -> None:
+    """Fail on YAML keys this mock would otherwise drop without telling."""
+    unknown_keys = sorted(set(cfg) - known_keys)
+    if unknown_keys:
+        raise ValueError(
+            f"Unknown {section} key(s) {unknown_keys}; "
+            f"supported: {sorted(known_keys)}"
+        )
+
+
+def parse_temporal_class(class_name: str) -> int:
     class_map = {
         "TEMPORAL_PERIODIC": schedinfo_pb2.TEMPORAL_PERIODIC,
         "TEMPORAL_SPORADIC": schedinfo_pb2.TEMPORAL_SPORADIC,
@@ -72,15 +106,18 @@ def load_config(config_path: str) -> dict:
 
 
 def build_request(workload_cfg: dict, default_node_id: str) -> schedinfo_pb2.SchedInfo:
+    reject_unknown_keys("workload", workload_cfg, WORKLOAD_KEYS)
+
     req = schedinfo_pb2.SchedInfo()
     req.workload_id = workload_cfg["workload_id"]
 
-    if hasattr(req, "temporal_class"):
-        req.temporal_class = parse_temporal_class(
-            workload_cfg.get("temporal_class", "TEMPORAL_PERIODIC")
-        )
+    require_stub_field(req, "temporal_class")
+    req.temporal_class = parse_temporal_class(
+        workload_cfg.get("temporal_class", "TEMPORAL_PERIODIC")
+    )
 
     for task_cfg in workload_cfg.get("tasks", []):
+        reject_unknown_keys("task", task_cfg, TASK_KEYS)
         task = req.tasks.add()
         task.name = task_cfg["name"]
         task.priority = int(task_cfg["priority"])
@@ -124,6 +161,8 @@ def main():
             req = build_request(workload_cfg, default_node_id)
             print(
                 f"[mock_pullpiri] Sending AddSchedInfo: workload_id='{req.workload_id}' "
+                f"temporal_class="
+                f"{schedinfo_pb2.TemporalClass.Name(req.temporal_class)} "
                 f"tasks={[t.name for t in req.tasks]}"
             )
             resp = stub.AddSchedInfo(req, timeout=5)
