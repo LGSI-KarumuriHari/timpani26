@@ -1208,17 +1208,23 @@ TEST(Phase0RealThreads, HandsOverAtABoundaryWhileTheRtThreadRuns)
             const uint64_t wake = engine.next_wake_ns();
             const uint64_t now = platform.now_ns();
             if (now < wake) {
-                platform.sleep_until(std::min(wake, now + 2 * kMs));
+                platform.sleep_until(std::min(wake, now + 5 * kMs));
                 continue;
             }
             engine.on_wake(platform.now_ns());
         }
     });
 
+    // Use widened wall-clock margins (50 ms hyperperiod, 10 ms handover margin)
+    // so loaded CI runners and sanitizers do not flake on host scheduling jitter.
+    constexpr uint32_t kRealHyperperiodUs = 50000;
+    constexpr uint64_t kRealH = kRealHyperperiodUs * 1000ULL;
     p0::HandoverConfig config;
-    config.margin_ns = 2 * kMs;
-    config.poll_ns = 200000;
-    const uint64_t epoch = platform.now_ns() + 10 * kMs;
+    config.margin_ns = 10 * kMs;
+    config.max_boundaries = 16;
+    config.poll_ns = 500000;
+    config.completion_timeout_ns = 2000 * kMs;
+    const uint64_t epoch = platform.now_ns() + 50 * kMs;
     const std::vector<SlotSpec> a = {{"a0", 0, 2000, 0}, {"a1", 5000, 2000, 1}};
     const std::vector<SlotSpec> b = {{"b0", 0, 2000, 2}, {"b1", 8000, 2000, 3}};
     p0::ShmOwners owners;
@@ -1228,7 +1234,7 @@ TEST(Phase0RealThreads, HandsOverAtABoundaryWhileTheRtThreadRuns)
     for (int i = 0; i < 2; ++i) {
         const p0::NPrepared prepared = make_prepared(
             i == 0 ? a : b, __atomic_load_n(&shm.generation, __ATOMIC_ACQUIRE),
-            epoch);
+            epoch, kRealHyperperiodUs);
         contexts.push_back(std::make_unique<p0::Context>());
         std::string error;
         ASSERT_TRUE(
@@ -1241,13 +1247,13 @@ TEST(Phase0RealThreads, HandsOverAtABoundaryWhileTheRtThreadRuns)
             p0::await_completion(state, platform, armed.boundary_ns, config);
         ASSERT_TRUE(done.applied) << done.error;
         EXPECT_GE(done.actual_ns, armed.boundary_ns);
-        EXPECT_EQ((armed.boundary_ns - epoch) % kH, 0u);
+        EXPECT_EQ((armed.boundary_ns - epoch) % kRealH, 0u);
         boundaries[i] = armed.boundary_ns;
         active = contexts.back().get();
         owners = p0::owners_from(prepared.shm);
         state.phase.store(p0::Phase::kIdle);
     }
-    platform.sleep_until(boundaries[1] + 2 * kH);
+    platform.sleep_until(boundaries[1] + 2 * kRealH);
     stop = true;
     rt.join();
 

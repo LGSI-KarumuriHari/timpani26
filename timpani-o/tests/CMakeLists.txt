@@ -93,6 +93,7 @@ target_link_libraries(test_phase0_e2e
 )
 add_test(NAME Phase0E2ETest COMMAND test_phase0_e2e)
 set_tests_properties(Phase0E2ETest PROPERTIES
+    LABELS "target_e2e"
     TIMEOUT 600
     SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]"
 )

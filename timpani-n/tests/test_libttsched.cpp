@@ -606,7 +606,7 @@ TEST(TtschedShmConcurrency, ReadersNeverObserveMixedPublications)
     });
 
     struct Result {
-        uint64_t seen[2] = {0, 0};
+        std::atomic<uint64_t> seen[2] = {{0}, {0}};
         uint64_t mixed = 0;
         uint64_t bad_lookup = 0;
     };
@@ -629,9 +629,9 @@ TEST(TtschedShmConcurrency, ReadersNeverObserveMixedPublications)
                 }
                 if (ttsched_shm_read_validate(shm, gen)) {
                     if (matches(images[0], n, names)) {
-                        ++result.seen[0];
+                        result.seen[0].fetch_add(1, std::memory_order_relaxed);
                     } else if (matches(images[1], n, names)) {
-                        ++result.seen[1];
+                        result.seen[1].fetch_add(1, std::memory_order_relaxed);
                     } else {
                         ++result.mixed;
                     }
@@ -648,7 +648,24 @@ TEST(TtschedShmConcurrency, ReadersNeverObserveMixedPublications)
     Result results[2];
     std::thread first(reader, std::ref(results[0]));
     std::thread second(reader, std::ref(results[1]));
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    constexpr uint64_t kMinObservationsPerImage = 100;
+    const auto start = std::chrono::steady_clock::now();
+    const auto min_run = start + std::chrono::milliseconds(100);
+    const auto deadline = start + std::chrono::milliseconds(3000);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const uint64_t seen0 =
+            results[0].seen[0].load(std::memory_order_relaxed) +
+            results[1].seen[0].load(std::memory_order_relaxed);
+        const uint64_t seen1 =
+            results[0].seen[1].load(std::memory_order_relaxed) +
+            results[1].seen[1].load(std::memory_order_relaxed);
+        if (seen0 >= kMinObservationsPerImage &&
+            seen1 >= kMinObservationsPerImage &&
+            std::chrono::steady_clock::now() >= min_run) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     stop = true;
     writer.join();
     first.join();
@@ -656,8 +673,8 @@ TEST(TtschedShmConcurrency, ReadersNeverObserveMixedPublications)
 
     EXPECT_EQ(results[0].mixed + results[1].mixed, 0u);
     EXPECT_EQ(results[0].bad_lookup + results[1].bad_lookup, 0u);
-    EXPECT_GT(results[0].seen[0] + results[1].seen[0], 0u);
-    EXPECT_GT(results[0].seen[1] + results[1].seen[1], 0u);
+    EXPECT_GT(results[0].seen[0].load() + results[1].seen[0].load(), 0u);
+    EXPECT_GT(results[0].seen[1].load() + results[1].seen[1].load(), 0u);
 }
 
 }  // namespace
