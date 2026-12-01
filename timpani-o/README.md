@@ -214,6 +214,33 @@ sudo dnf install -y gtest-devel
 
 ---
 
+## Fault forwarding to Pullpiri
+
+timpani-o forwards DMISS fault events to Pullpiri's FaultService on port 50053
+through a single `FaultServiceClient` instance shared by the default (legacy)
+and the Phase 0 paths.
+
+- Each `NotifyFault` RPC uses a **1 second deadline**. If Pullpiri does not
+  answer within that time, the client treats the call as failed.
+- Failed events are re-queued in a bounded retry queue of **1024 entries**.
+  When the queue is full, the **oldest** event is dropped and the drop is
+  reported as an error log with a running drop counter.
+- The orchestrator's own fault queue (1024 entries) applies the same
+  oldest-drop policy before the client is reached.
+
+Consequences for operators:
+
+- A fault whose RPC times out is **not seen by Pullpiri** at that moment. It
+  is retried until the queue drains; if the queue stays full, events are
+  dropped and only the error log records the loss.
+- This behavior applies **identically in legacy mode**: a slow or unresponsive
+  Pullpiri can cause previously delivered faults to time out, retry, and
+  eventually be dropped.
+- The fault path is intentionally decoupled from the `TableApplied` stream
+  reader so that a slow Pullpiri cannot stall table ACK processing.
+
+---
+
 ## Opt-in Phase 0 runtime table updates
 
 The default path is unchanged: CBS, multiple nodes and the existing replay/retry
