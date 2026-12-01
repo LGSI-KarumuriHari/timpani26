@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 #include "libttsched.h"
-#include "tt_completion.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -18,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "tt_completion.h"
 #include "ttsched_shm.h"
 
 #define TTSCHED_WAIT_RECHECK_NS 100000000L

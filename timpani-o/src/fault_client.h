@@ -6,12 +6,13 @@
 #ifndef FAULT_CLIENT_H
 #define FAULT_CLIENT_H
 
+#include <grpcpp/grpcpp.h>
+
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <grpcpp/grpcpp.h>
 
 #include "proto/schedinfo.grpc.pb.h"
 

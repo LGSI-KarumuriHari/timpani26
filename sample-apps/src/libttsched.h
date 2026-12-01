@@ -44,7 +44,7 @@ struct timpani_ttsched_shm {
         magic; /* TIMPANI_TTSCHED_MAGIC when schedule is ready, 0 otherwise */
     uint32_t n_tasks; /* number of active task slots (atomic RELEASE write) */
     uint32_t generation; /* even when stable, odd while being published */
-    uint32_t version; /* TIMPANI_TTSCHED_VERSION of the writing daemon */
+    uint32_t version;    /* TIMPANI_TTSCHED_VERSION of the writing daemon */
     struct timpani_task_slot tasks[TIMPANI_MAX_TASKS];
     struct timpani_tt_release releases[TIMPANI_MAX_TASKS];
 };

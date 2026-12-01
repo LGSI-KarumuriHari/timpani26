@@ -6,6 +6,8 @@
 #ifndef SCHEDINFO_SERVICE_H
 #define SCHEDINFO_SERVICE_H
 
+#include <grpcpp/grpcpp.h>
+
 #include <chrono>
 #include <condition_variable>
 #include <map>
@@ -16,11 +18,10 @@
 #include <shared_mutex>
 #include <thread>
 #include <vector>
-#include <grpcpp/grpcpp.h>
 
-#include "proto/schedinfo.grpc.pb.h"
-#include "node_config.h"
 #include "global_scheduler.h"
+#include "node_config.h"
+#include "proto/schedinfo.grpc.pb.h"
 
 using namespace grpc;
 using namespace schedinfo::v1;
@@ -47,8 +48,8 @@ class SchedInfoServiceImpl final : public SchedInfoService::Service
 
     /**
      * @brief Remove a workload from the schedule and regenerate.
-     * In Phase 0, true means submitted, not applied; false (recovery STOP) returns
-     * true only after the correlated TableApplied confirms the removal.
+     * In Phase 0, true means submitted, not applied; false (recovery STOP)
+     * returns true only after the correlated TableApplied confirms the removal.
      * @param workload_id The ID of the workload to remove.
      * @return true if workload was found and removed, false otherwise.
      */
@@ -56,7 +57,8 @@ class SchedInfoServiceImpl final : public SchedInfoService::Service
 
     /**
      * @brief Get all schedule tables (workload_id → node_id → table).
-     * @param changed  If non-null, set to true if tables changed since last call.
+     * @param changed  If non-null, set to true if tables changed since last
+     * call.
      * @return Current schedule table map.
      * In Phase 0, only ACK-confirmed tables are returned.
      */
@@ -97,7 +99,8 @@ class SchedInfoServiceImpl final : public SchedInfoService::Service
         bool stopped = false;
         // SRS-011 REQ-RTU-F-032 default ACK wait; bounds recovery STOP reply.
         std::chrono::milliseconds recovery_stop_ack_timeout{5000};
-        // Notified when an attempt settles (ACK or abort); recovery STOP waits on it.
+        // Notified when an attempt settles (ACK or abort); recovery STOP waits
+        // on it.
         std::condition_variable settled;
     };
     std::shared_ptr<Phase0State> phase0_;
@@ -111,13 +114,16 @@ class SchedInfoServiceImpl final : public SchedInfoService::Service
                                 const std::vector<std::string>& removals,
                                 OAttempt& attempt, std::string& error);
     bool ValidatePhase0Workloads(Phase0Workloads& workloads,
-                                 std::vector<ClassifiedTask>& tasks, std::string& error) const;
-    bool ValidatePhase0Table(const Phase0Table& table, std::string& error) const;
+                                 std::vector<ClassifiedTask>& tasks,
+                                 std::string& error) const;
+    bool ValidatePhase0Table(const Phase0Table& table,
+                             std::string& error) const;
     bool RemovePhase0Workload(const std::string& workload_id,
                               std::string* resolved_id, bool trigger_push);
     static void HandlePhase0Ack(Phase0State& state, const std::string& node_id,
                                 const timpani::node::v1::TableApplied& applied);
-    static void AbortPhase0Locked(Phase0State& state, const std::string& reason);
+    static void AbortPhase0Locked(Phase0State& state,
+                                  const std::string& reason);
     static void AbortPhase0(Phase0State& state, const std::string& reason);
     static const char* Phase0OperationName(Phase0Operation operation);
 
@@ -158,9 +164,12 @@ class SchedInfoServer
     bool Start(int port, std::vector<grpc::Service*> additional_services = {});
     void Stop();
 
-    // Call before either gRPC server starts; orchestrator must outlive this server.
-    bool EnablePhase0(timpani::orchestrator::OrchestratorServiceImpl& orchestrator);
-    // Called by the existing non-RT main loop; never retries a transmitted attempt.
+    // Call before either gRPC server starts; orchestrator must outlive this
+    // server.
+    bool EnablePhase0(
+        timpani::orchestrator::OrchestratorServiceImpl& orchestrator);
+    // Called by the existing non-RT main loop; never retries a transmitted
+    // attempt.
     void PushPendingTables();
 
     bool RemoveWorkload(const std::string& workload_id, std::string* resolved_id = nullptr, bool trigger_push = true) { return service_.RemoveWorkload(workload_id, resolved_id, trigger_push); }
@@ -171,11 +180,12 @@ class SchedInfoServer
 
     std::unique_ptr<RecoveryService::Service> recovery_service_;
  private:
-    friend class Phase0TestPeer;
-    SchedInfoServiceImpl service_;
-    timpani::orchestrator::OrchestratorServiceImpl* phase0_orchestrator_ = nullptr;
-    std::unique_ptr<Server> server_;
-    std::unique_ptr<std::thread> server_thread_;
+   friend class Phase0TestPeer;
+   SchedInfoServiceImpl service_;
+   timpani::orchestrator::OrchestratorServiceImpl* phase0_orchestrator_ =
+       nullptr;
+   std::unique_ptr<Server> server_;
+   std::unique_ptr<std::thread> server_thread_;
 };
 
 #endif  // SCHEDINFO_SERVICE_H

@@ -4,6 +4,7 @@
  */
 
 #include <gtest/gtest.h>
+
 #include <chrono>
 #include <future>
 #include <limits>
@@ -11,38 +12,54 @@
 #include <thread>
 #include <tuple>
 
-#include "schedinfo_service.h"
 #include "orchestrator_service.h"
+#include "schedinfo_service.h"
 #include "tlog.h"
 
 using Table = timpani::node::v1::HierarchicalScheduleTable;
 using Applied = timpani::node::v1::TableApplied;
 
-class Phase0TestPeer {
-public:
-    static SchedInfoServiceImpl& Service(SchedInfoServer& server) { return server.service_; }
-    static bool Replace(SchedInfoServiceImpl& service, const std::vector<SchedInfo>& inputs) {
-        return service.SubmitPhase0Update(SchedInfoServiceImpl::Phase0Operation::Replace, inputs);
+class Phase0TestPeer
+{
+  public:
+    static SchedInfoServiceImpl& Service(SchedInfoServer& server)
+    {
+        return server.service_;
     }
-    static bool Add(SchedInfoServiceImpl& service, const std::vector<SchedInfo>& inputs) {
-        return service.SubmitPhase0Update(SchedInfoServiceImpl::Phase0Operation::Add, inputs);
+    static bool Replace(SchedInfoServiceImpl& service,
+                        const std::vector<SchedInfo>& inputs)
+    {
+        return service.SubmitPhase0Update(
+            SchedInfoServiceImpl::Phase0Operation::Replace, inputs);
     }
-    static bool Clear(SchedInfoServiceImpl& service) {
-        return service.SubmitPhase0Update(SchedInfoServiceImpl::Phase0Operation::Clear, {});
+    static bool Add(SchedInfoServiceImpl& service,
+                    const std::vector<SchedInfo>& inputs)
+    {
+        return service.SubmitPhase0Update(
+            SchedInfoServiceImpl::Phase0Operation::Add, inputs);
     }
-    static bool Pending(SchedInfoServiceImpl& service) {
+    static bool Clear(SchedInfoServiceImpl& service)
+    {
+        return service.SubmitPhase0Update(
+            SchedInfoServiceImpl::Phase0Operation::Clear, {});
+    }
+    static bool Pending(SchedInfoServiceImpl& service)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         return service.phase0_->attempt.has_value();
     }
-    static bool Sent(SchedInfoServiceImpl& service) {
+    static bool Sent(SchedInfoServiceImpl& service)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         return service.phase0_->attempt && service.phase0_->attempt->sent;
     }
-    static bool Stopped(SchedInfoServiceImpl& service) {
+    static bool Stopped(SchedInfoServiceImpl& service)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         return service.phase0_->stopped;
     }
-    static void ConfirmCurrentAttempt(SchedInfoServiceImpl& service) {
+    static void ConfirmCurrentAttempt(SchedInfoServiceImpl& service)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         ASSERT_TRUE(service.phase0_->attempt);
         service.phase0_->confirmed = service.phase0_->attempt->candidate;
@@ -53,7 +70,8 @@ public:
         service.phase0_->attempt.reset();
         service.phase0_->settled.notify_all();
     }
-    static void SettleAndInstallUnrelatedAttempt(SchedInfoServiceImpl& service) {
+    static void SettleAndInstallUnrelatedAttempt(SchedInfoServiceImpl& service)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         ASSERT_TRUE(service.phase0_->attempt);
         ASSERT_TRUE(service.phase0_->attempt->completion);
@@ -70,45 +88,53 @@ public:
         service.phase0_->attempt = std::move(unrelated);
         service.phase0_->settled.notify_all();
     }
-    static std::map<std::string, std::string> ConfirmedInputs(SchedInfoServiceImpl& service) {
+    static std::map<std::string, std::string> ConfirmedInputs(
+        SchedInfoServiceImpl& service)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         std::map<std::string, std::string> result;
         if (service.phase0_->confirmed) {
-            for (const auto& [id, input] : service.phase0_->confirmed->workloads) {
+            for (const auto& [id, input] :
+                 service.phase0_->confirmed->workloads) {
                 result.emplace(id, input.SerializeAsString());
             }
         }
         return result;
     }
-    static Table Candidate(SchedInfoServiceImpl& service) {
+    static Table Candidate(SchedInfoServiceImpl& service)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         return service.phase0_->attempt->candidate.table;
     }
-    static bool Validate(SchedInfoServiceImpl& service, const Table& table) {
+    static bool Validate(SchedInfoServiceImpl& service, const Table& table)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         std::string error;
         const bool valid = service.ValidatePhase0Table(table, error);
         EXPECT_EQ(valid, error.empty());
         return valid;
     }
-    static void ExhaustIds(SchedInfoServiceImpl& service) {
+    static void ExhaustIds(SchedInfoServiceImpl& service)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         service.phase0_->next_table_id = std::numeric_limits<uint64_t>::max();
     }
     static void SetRecoveryStopAckTimeout(SchedInfoServiceImpl& service,
-                                          std::chrono::milliseconds timeout) {
+                                          std::chrono::milliseconds timeout)
+    {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         service.phase0_->recovery_stop_ack_timeout = timeout;
     }
-    static std::unique_lock<std::mutex> Lock(SchedInfoServiceImpl& service) {
+    static std::unique_lock<std::mutex> Lock(SchedInfoServiceImpl& service)
+    {
         return std::unique_lock<std::mutex>(service.phase0_->mutex);
     }
 };
 
 namespace {
 
-SchedInfo workload(const std::string& id, const std::string& name,
-                   int period, int runtime, int deadline)
+SchedInfo workload(const std::string& id, const std::string& name, int period,
+                   int runtime, int deadline)
 {
     SchedInfo result;
     result.set_workload_id(id);
@@ -125,7 +151,8 @@ SchedInfo workload(const std::string& id, const std::string& name,
 SchedInfo w1()
 {
     auto result = workload("W1", "w1_fast", 10000, 1000, 2000);
-    *result.add_tasks() = workload("W1", "w1_anchor", 20000, 8000, 9000).tasks(0);
+    *result.add_tasks() =
+        workload("W1", "w1_anchor", 20000, 8000, 9000).tasks(0);
     return result;
 }
 SchedInfo w2() { return workload("W2", "w2_task", 20000, 1000, 10000); }
@@ -139,8 +166,9 @@ std::vector<Slot> slots(const Table& table, const std::string& id)
         for (const auto& layer : partition.layers()) {
             for (const auto& slot : layer.tt_slots()) {
                 if (slot.workload_id() == id) {
-                    result.emplace_back(slot.task_id(), slot.offset_us(), slot.duration_us(),
-                                        slot.deadline_us(), slot.cpu());
+                    result.emplace_back(slot.task_id(), slot.offset_us(),
+                                        slot.duration_us(), slot.deadline_us(),
+                                        slot.cpu());
                 }
             }
         }
@@ -148,10 +176,11 @@ std::vector<Slot> slots(const Table& table, const std::string& id)
     return result;
 }
 
-template<typename Predicate>
+template <typename Predicate>
 bool wait_until(Predicate predicate)
 {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
     do {
         if (predicate()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -159,18 +188,21 @@ bool wait_until(Predicate predicate)
     return predicate();
 }
 
-} // namespace
+}  // namespace
 
-class Phase0Test : public ::testing::Test {
-protected:
-    void SetUp() override {
+class Phase0Test : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
         config_ = std::make_shared<NodeConfigManager>();
         ASSERT_TRUE(config_->LoadFromFile(PHASE0_NODE_CONFIG));
         server_ = std::make_unique<SchedInfoServer>(config_);
         ASSERT_TRUE(server_->EnablePhase0(orchestrator_));
         grpc::ServerBuilder builder;
         int port = 0;
-        builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+        builder.AddListeningPort("127.0.0.1:0",
+                                 grpc::InsecureServerCredentials(), &port);
         builder.RegisterService(&Service());
         builder.RegisterService(&orchestrator_);
         grpc_server_ = builder.BuildAndStart();
@@ -179,15 +211,18 @@ protected:
                                        grpc::InsecureChannelCredentials());
         sched_stub_ = SchedInfoService::NewStub(channel_);
         node_stub_ = timpani::node::v1::OrchestratorService::NewStub(channel_);
-        node_context_.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
+        node_context_.set_deadline(std::chrono::system_clock::now() +
+                                   std::chrono::seconds(10));
         stream_ = node_stub_->NodeStream(&node_context_);
         timpani::node::v1::NodeEvent event;
         event.set_node_id("node1");
         event.mutable_ready()->set_cpu_count(4);
         ASSERT_TRUE(stream_->Write(event));
-        ASSERT_TRUE(wait_until([&] { return !orchestrator_.get_connected_node_ids().empty(); }));
+        ASSERT_TRUE(wait_until(
+            [&] { return !orchestrator_.get_connected_node_ids().empty(); }));
     }
-    void TearDown() override {
+    void TearDown() override
+    {
         node_context_.TryCancel();
         if (stream_) {
             stream_->WritesDone();
@@ -199,15 +234,21 @@ protected:
             grpc_server_->Wait();
         }
     }
-    SchedInfoServiceImpl& Service() { return Phase0TestPeer::Service(*server_); }
-    int Add(const SchedInfo& input) {
+    SchedInfoServiceImpl& Service()
+    {
+        return Phase0TestPeer::Service(*server_);
+    }
+    int Add(const SchedInfo& input)
+    {
         grpc::ClientContext context;
-        context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+        context.set_deadline(std::chrono::system_clock::now() +
+                             std::chrono::seconds(2));
         Response response;
         EXPECT_TRUE(sched_stub_->AddSchedInfo(&context, input, &response).ok());
         return response.status();
     }
-    Table Send() {
+    Table Send()
+    {
         server_->PushPendingTables();
         timpani::node::v1::ControlCommand command;
         EXPECT_TRUE(stream_->Read(&command));
@@ -215,19 +256,26 @@ protected:
         sent_.push_back(command.full_table());
         return command.full_table();
     }
-    void WriteAck(const std::string& id, bool success = true, const std::string& node = "node1") {
+    void WriteAck(const std::string& id, bool success = true,
+                  const std::string& node = "node1")
+    {
         timpani::node::v1::NodeEvent event;
         event.set_node_id(node);
         event.mutable_applied()->set_table_id(id);
         event.mutable_applied()->set_success(success);
-        if (!success) event.mutable_applied()->set_error("fixture pre-activation rejection");
+        if (!success)
+            event.mutable_applied()->set_error(
+                "fixture pre-activation rejection");
         ASSERT_TRUE(stream_->Write(event));
     }
-    void Ack(const Table& table, bool success = true) {
+    void Ack(const Table& table, bool success = true)
+    {
         WriteAck(table.table_id(), success);
-        ASSERT_TRUE(wait_until([&] { return !Phase0TestPeer::Pending(Service()); }));
+        ASSERT_TRUE(
+            wait_until([&] { return !Phase0TestPeer::Pending(Service()); }));
     }
-    void Seed() {
+    void Seed()
+    {
         ASSERT_TRUE(Phase0TestPeer::Replace(Service(), {w1(), w2()}));
         Ack(Send());
     }
@@ -242,7 +290,8 @@ protected:
     std::unique_ptr<timpani::node::v1::OrchestratorService::Stub> node_stub_;
     grpc::ClientContext node_context_;
     std::unique_ptr<grpc::ClientReaderWriter<timpani::node::v1::NodeEvent,
-                                             timpani::node::v1::ControlCommand>> stream_;
+                                             timpani::node::v1::ControlCommand>>
+        stream_;
     std::vector<Table> sent_;
 };
 
@@ -258,8 +307,9 @@ TEST_F(Phase0Test, OnlyMatchingAckConfirmsAndChangesNotification)
     EXPECT_TRUE(server_->GetScheduleTables().empty());
     EXPECT_TRUE(Phase0TestPeer::Sent(Service()));
     Ack(table);
-    EXPECT_EQ(server_->GetScheduleTables(&changed).at("node1").SerializeAsString(),
-              table.SerializeAsString());
+    EXPECT_EQ(
+        server_->GetScheduleTables(&changed).at("node1").SerializeAsString(),
+        table.SerializeAsString());
     EXPECT_TRUE(changed);
     server_->GetScheduleTables(&changed);
     EXPECT_FALSE(changed);
@@ -269,18 +319,19 @@ TEST_F(Phase0Test, FourOperationsPreserveGridSlotsAndRepetitionsAfterClear)
 {
     Seed();
     const auto baseline = Confirmed();
-    const std::vector<Slot> expected = {
-        {"w1_fast", 0, 1000, 2000, 2},
-        {"w1_anchor", 1000, 8000, 9000, 2},
-        {"w1_fast", 10000, 1000, 2000, 2}};
+    const std::vector<Slot> expected = {{"w1_fast", 0, 1000, 2000, 2},
+                                        {"w1_anchor", 1000, 8000, 9000, 2},
+                                        {"w1_fast", 10000, 1000, 2000, 2}};
     EXPECT_EQ(baseline.hyperperiod_us(), 20000u);
     EXPECT_EQ(slots(baseline, "W1"), expected);
-    EXPECT_EQ(slots(baseline, "W2"), (std::vector<Slot>{{"w2_task", 9000, 1000, 10000, 2}}));
+    EXPECT_EQ(slots(baseline, "W2"),
+              (std::vector<Slot>{{"w2_task", 9000, 1000, 10000, 2}}));
     ASSERT_EQ(Add(w3()), 0);
     auto added = Send();
     EXPECT_EQ(slots(added, "W1"), expected);
     EXPECT_EQ(slots(added, "W2"), slots(baseline, "W2"));
-    EXPECT_EQ(slots(added, "W3"), (std::vector<Slot>{{"w3_task", 11000, 2000, 20000, 2}}));
+    EXPECT_EQ(slots(added, "W3"),
+              (std::vector<Slot>{{"w3_task", 11000, 2000, 20000, 2}}));
     Ack(added);
     ASSERT_TRUE(server_->RemoveWorkload("W2"));
     const auto removed = Send();
@@ -357,9 +408,9 @@ TEST_F(Phase0Test, ExpandsDivisorHyperperiodWithoutOverwritingConfirmedGrid)
     ASSERT_TRUE(Phase0TestPeer::Replace(Service(), {shorter}));
     const auto replaced = Send();
     EXPECT_EQ(replaced.hyperperiod_us(), 20000u);
-    EXPECT_EQ(slots(replaced, "short"), (std::vector<Slot>{
-        {"short_task", 0, 100, 10000, 2},
-        {"short_task", 10000, 100, 10000, 2}}));
+    EXPECT_EQ(slots(replaced, "short"),
+              (std::vector<Slot>{{"short_task", 0, 100, 10000, 2},
+                                 {"short_task", 10000, 100, 10000, 2}}));
     Ack(replaced);
     ASSERT_TRUE(Phase0TestPeer::Clear(Service()));
     Ack(Send());
@@ -424,7 +475,8 @@ TEST_F(Phase0Test, BusyRejectsAllOperationsBeforeAndAfterTransmission)
     Ack(table, false);
     ASSERT_EQ(Add(w3()), 0);
     const auto next = Send();
-    EXPECT_NE(next.table_id(), table.table_id()); // No replay of the rejected candidate.
+    EXPECT_NE(next.table_id(),
+              table.table_id());  // No replay of the rejected candidate.
     Ack(next);
 }
 
@@ -497,14 +549,16 @@ TEST_F(Phase0Test, DisconnectStopsSubmissionsWithoutChangingConfirmedState)
 TEST_F(Phase0Test, DuplicateStreamCannotReplaceCurrentConnection)
 {
     grpc::ClientContext context;
-    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+    context.set_deadline(std::chrono::system_clock::now() +
+                         std::chrono::seconds(2));
     auto duplicate = node_stub_->NodeStream(&context);
     timpani::node::v1::NodeEvent event;
     event.set_node_id("node1");
     event.mutable_ready();
     ASSERT_TRUE(duplicate->Write(event));
     duplicate->WritesDone();
-    EXPECT_EQ(duplicate->Finish().error_code(), grpc::StatusCode::ALREADY_EXISTS);
+    EXPECT_EQ(duplicate->Finish().error_code(),
+              grpc::StatusCode::ALREADY_EXISTS);
     ASSERT_EQ(Add(w1()), 0);
     Ack(Send());
 }
@@ -554,7 +608,10 @@ TEST_F(Phase0Test, RejectsInvalidInputsBeforeStaging)
     append([](auto& w) { w.mutable_tasks(0)->set_deadline(21000); });
     append([](auto& w) { w.mutable_tasks(0)->set_max_dmiss(-1); });
     append([](auto& w) { w.mutable_tasks(0)->set_release_time(1); });
-    append([](auto& w) { w.mutable_tasks(0)->set_period(15000); w.mutable_tasks(0)->set_deadline(15000); });
+    append([](auto& w) {
+        w.mutable_tasks(0)->set_period(15000);
+        w.mutable_tasks(0)->set_deadline(15000);
+    });
     for (const auto& input : invalid) {
         EXPECT_EQ(Add(input), -1) << input.ShortDebugString();
         EXPECT_EQ(Confirmed().SerializeAsString(), before);
@@ -599,18 +656,22 @@ TEST_F(Phase0Test, NormalizesDefaultDeadlineWithoutNarrowingPositiveTime)
     ASSERT_EQ(Add(input), 0);
     const auto table = Send();
     EXPECT_EQ(table.hyperperiod_us(), static_cast<uint32_t>(maximum));
-    EXPECT_EQ(std::get<3>(slots(table, "large").front()), static_cast<uint32_t>(maximum));
+    EXPECT_EQ(std::get<3>(slots(table, "large").front()),
+              static_cast<uint32_t>(maximum));
 }
 
 TEST_F(Phase0Test, ValidatesWidenedSlotSumEpochAndSequenceRange)
 {
     Seed();
     auto table = Confirmed();
-    table.mutable_partitions(0)->mutable_layers(0)->mutable_tt_slots(0)->set_offset_us(
-        std::numeric_limits<uint32_t>::max());
+    table.mutable_partitions(0)
+        ->mutable_layers(0)
+        ->mutable_tt_slots(0)
+        ->set_offset_us(std::numeric_limits<uint32_t>::max());
     EXPECT_FALSE(Phase0TestPeer::Validate(Service(), table));
     table = Confirmed();
-    table.set_epoch_ns(std::numeric_limits<uint64_t>::max() - uint64_t{table.hyperperiod_us()} * 1000);
+    table.set_epoch_ns(std::numeric_limits<uint64_t>::max() -
+                       uint64_t{table.hyperperiod_us()} * 1000);
     EXPECT_TRUE(Phase0TestPeer::Validate(Service(), table));
     table.set_epoch_ns(table.epoch_ns() + 1);
     EXPECT_FALSE(Phase0TestPeer::Validate(Service(), table));
@@ -618,7 +679,8 @@ TEST_F(Phase0Test, ValidatesWidenedSlotSumEpochAndSequenceRange)
     EXPECT_EQ(Add(w3()), -1);
 }
 
-TEST_F(Phase0Test, TaskIdentityCannotMoveAfterClearButRejectedInputDoesNotReserveIt)
+TEST_F(Phase0Test,
+       TaskIdentityCannotMoveAfterClearButRejectedInputDoesNotReserveIt)
 {
     Seed();
     ASSERT_EQ(Add(w3()), 0);
@@ -650,14 +712,16 @@ TEST_F(Phase0Test, RecoveryStopRepliesAfterCorrelatedRemoveAck)
     std::string resolved;
     auto stop = std::async(std::launch::async, [&] {
         return server_->RemoveWorkload(
-            std::to_string(GlobalScheduler::fnv1a_hash("W2")), &resolved, false);
+            std::to_string(GlobalScheduler::fnv1a_hash("W2")), &resolved,
+            false);
     });
     ASSERT_TRUE(wait_until([&] { return Phase0TestPeer::Pending(Service()); }));
     // The next command is the replacement table, not a RecoverySignal.
     const auto removed = Send();
     EXPECT_TRUE(slots(removed, "W2").empty());
     EXPECT_EQ(slots(removed, "W1"), slots(before, "W1"));
-    EXPECT_EQ(stop.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+    EXPECT_EQ(stop.wait_for(std::chrono::milliseconds(100)),
+              std::future_status::timeout);
     Ack(removed);
     EXPECT_TRUE(stop.get());
     EXPECT_EQ(resolved, "W2");
@@ -711,7 +775,8 @@ TEST_F(Phase0Test, RecoveryStopTimeoutStopsTrialAndBlocksLateAckPromotion)
     EXPECT_TRUE(slots(removed, "W2").empty());
 
     // Do not ACK before the timeout expires: Pullpiri receives failure and the
-    // trial transitions to stopped so the unverified attempt cannot be promoted.
+    // trial transitions to stopped so the unverified attempt cannot be
+    // promoted.
     EXPECT_FALSE(stop.get());
     EXPECT_EQ(resolved, "W2");
     EXPECT_TRUE(Phase0TestPeer::Stopped(Service()));
@@ -723,7 +788,8 @@ TEST_F(Phase0Test, RecoveryStopTimeoutStopsTrialAndBlocksLateAckPromotion)
     ASSERT_TRUE(stream_->WritesDone());
     stream_->Finish();
     stream_.reset();
-    ASSERT_TRUE(wait_until([&] { return orchestrator_.get_connected_node_ids().empty(); }));
+    ASSERT_TRUE(wait_until(
+        [&] { return orchestrator_.get_connected_node_ids().empty(); }));
     EXPECT_EQ(Confirmed().SerializeAsString(), before);
     EXPECT_TRUE(Phase0TestPeer::Stopped(Service()));
 
@@ -819,14 +885,14 @@ TEST(Phase0ConfigurationTest, RejectsNodeWideNonHarmonicPeriodsAcrossCpus)
     ASSERT_TRUE(server.EnablePhase0(orchestrator));
 
     const auto ten_ms = workload("H10", "ten_ms", 10000, 1000, 2000);
-    const auto fifteen_ms =
-        workload("H15", "fifteen_ms", 15000, 1000, 2000);
+    const auto fifteen_ms = workload("H15", "fifteen_ms", 15000, 1000, 2000);
     auto& service = Phase0TestPeer::Service(server);
     EXPECT_FALSE(Phase0TestPeer::Replace(service, {ten_ms, fifteen_ms}));
     EXPECT_FALSE(Phase0TestPeer::Pending(service));
 }
 
-TEST(Phase0ConfigurationTest, OneUnsentAttemptWaitsForInitialConnectionWithoutQueueing)
+TEST(Phase0ConfigurationTest,
+     OneUnsentAttemptWaitsForInitialConnectionWithoutQueueing)
 {
     auto config = std::make_shared<NodeConfigManager>();
     ASSERT_TRUE(config->LoadFromFile(PHASE0_NODE_CONFIG));
@@ -864,7 +930,8 @@ TEST(LegacyCompatibilityTest, DefaultStreamStillTransmitsIncrementalUpdates)
     timpani::orchestrator::OrchestratorServiceImpl orchestrator;
     grpc::ServerBuilder builder;
     int port = 0;
-    builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
+    builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(),
+                             &port);
     builder.RegisterService(&orchestrator);
     auto server = builder.BuildAndStart();
     ASSERT_NE(server, nullptr);
@@ -872,13 +939,15 @@ TEST(LegacyCompatibilityTest, DefaultStreamStillTransmitsIncrementalUpdates)
                                        grpc::InsecureChannelCredentials());
     auto stub = timpani::node::v1::OrchestratorService::NewStub(channel);
     grpc::ClientContext context;
-    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+    context.set_deadline(std::chrono::system_clock::now() +
+                         std::chrono::seconds(2));
     auto stream = stub->NodeStream(&context);
     timpani::node::v1::NodeEvent event;
     event.set_node_id("legacy");
     event.mutable_ready();
     EXPECT_TRUE(stream->Write(event));
-    EXPECT_TRUE(wait_until([&] { return !orchestrator.get_connected_node_ids().empty(); }));
+    EXPECT_TRUE(wait_until(
+        [&] { return !orchestrator.get_connected_node_ids().empty(); }));
     timpani::node::v1::ScheduleTableUpdate update;
     update.set_table_id("delta");
     EXPECT_TRUE(orchestrator.push_update("legacy", update));

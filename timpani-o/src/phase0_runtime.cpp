@@ -3,15 +3,15 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include "schedinfo_service.h"
-#include "orchestrator_service.h"
-#include "tlog.h"
-
 #include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <limits>
 #include <tuple>
+
+#include "orchestrator_service.h"
+#include "schedinfo_service.h"
+#include "tlog.h"
 
 namespace {
 
@@ -22,9 +22,8 @@ constexpr size_t kMaxTasks = 32;
 bool valid_identifier(const std::string& value)
 {
     return !value.empty() && value.size() <= 15 &&
-        std::all_of(value.begin(), value.end(), [](unsigned char ch) {
-            return ch > 0 && ch <= 0x7f;
-        });
+           std::all_of(value.begin(), value.end(),
+                       [](unsigned char ch) { return ch > 0 && ch <= 0x7f; });
 }
 
 bool node_periods_are_harmonic(std::vector<uint64_t> periods)
@@ -39,8 +38,8 @@ bool node_periods_are_harmonic(std::vector<uint64_t> periods)
     return true;
 }
 
-using Slots = std::vector<std::tuple<std::string, uint32_t, uint32_t,
-                                     uint32_t, uint32_t, uint32_t>>;
+using Slots = std::vector<
+    std::tuple<std::string, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>>;
 
 Slots workload_slots(const timpani::node::v1::HierarchicalScheduleTable& table,
                      const std::string& workload)
@@ -84,14 +83,15 @@ bool same_parameters(const SchedInfo& left, const SchedInfo& right)
 {
     std::map<std::string, std::string> a;
     std::map<std::string, std::string> b;
-    for (const auto& task : left.tasks()) a.emplace(task.name(), task.SerializeAsString());
-    for (const auto& task : right.tasks()) b.emplace(task.name(), task.SerializeAsString());
+    for (const auto& task : left.tasks())
+        a.emplace(task.name(), task.SerializeAsString());
+    for (const auto& task : right.tasks())
+        b.emplace(task.name(), task.SerializeAsString());
     return left.temporal_class() == right.temporal_class() && a == b;
 }
 
-bool expand_phase0_table(
-    timpani::node::v1::HierarchicalScheduleTable& table,
-    uint32_t execution_frame_us, std::string& error)
+bool expand_phase0_table(timpani::node::v1::HierarchicalScheduleTable& table,
+                         uint32_t execution_frame_us, std::string& error)
 {
     const uint32_t minimum_cycle_us = table.hyperperiod_us();
     if (minimum_cycle_us == 0 || execution_frame_us == 0 ||
@@ -118,13 +118,14 @@ bool expand_phase0_table(
     for (auto& partition : *table.mutable_partitions()) {
         for (auto& layer : *partition.mutable_layers()) {
             std::vector<timpani::node::v1::TtSlot> expanded;
-            expanded.reserve(static_cast<size_t>(layer.tt_slots_size()) * repeats);
+            expanded.reserve(static_cast<size_t>(layer.tt_slots_size()) *
+                             repeats);
             for (const auto& original : layer.tt_slots()) {
                 for (uint32_t repeat = 0; repeat < repeats; ++repeat) {
                     auto slot = original;
-                    const uint64_t offset = static_cast<uint64_t>(repeat) *
-                                                minimum_cycle_us +
-                                            original.offset_us();
+                    const uint64_t offset =
+                        static_cast<uint64_t>(repeat) * minimum_cycle_us +
+                        original.offset_us();
                     if (offset > std::numeric_limits<uint32_t>::max()) {
                         error = "expanded slot offset exceeds uint32";
                         return false;
@@ -133,13 +134,14 @@ bool expand_phase0_table(
                     expanded.push_back(std::move(slot));
                 }
             }
-            std::sort(expanded.begin(), expanded.end(),
-                      [](const auto& left, const auto& right) {
-                          return std::tuple(left.offset_us(), left.cpu(),
-                                            left.workload_id(), left.task_id()) <
-                                 std::tuple(right.offset_us(), right.cpu(),
-                                            right.workload_id(), right.task_id());
-                      });
+            std::sort(
+                expanded.begin(), expanded.end(),
+                [](const auto& left, const auto& right) {
+                    return std::tuple(left.offset_us(), left.cpu(),
+                                      left.workload_id(), left.task_id()) <
+                           std::tuple(right.offset_us(), right.cpu(),
+                                      right.workload_id(), right.task_id());
+                });
             layer.clear_tt_slots();
             for (auto& slot : expanded) {
                 *layer.add_tt_slots() = std::move(slot);
@@ -150,30 +152,38 @@ bool expand_phase0_table(
     return true;
 }
 
-} // namespace
+}  // namespace
 
-bool SchedInfoServer::EnablePhase0(timpani::orchestrator::OrchestratorServiceImpl& orchestrator)
+bool SchedInfoServer::EnablePhase0(
+    timpani::orchestrator::OrchestratorServiceImpl& orchestrator)
 {
     std::unique_lock<std::shared_mutex> lock(service_.schedule_mutex_);
     const auto& config = service_.node_config_manager_;
     if (server_ || service_.phase0_ || orchestrator.phase0_ack_ ||
-        !service_.workload_tasks_.empty() || !service_.schedule_tables_.empty() ||
+        !service_.workload_tasks_.empty() ||
+        !service_.schedule_tables_.empty() ||
         !orchestrator.get_connected_node_ids().empty()) {
-        TLOG_ERROR("[RTU-P0] enable rejected: configure once before starting services");
+        TLOG_ERROR(
+            "[RTU-P0] enable rejected: configure once before starting "
+            "services");
         return false;
     }
     if (!config || !config->IsLoaded() || config->GetAllNodes().size() != 1) {
-        TLOG_ERROR("[RTU-P0] enable rejected: one explicitly configured node is required");
+        TLOG_ERROR(
+            "[RTU-P0] enable rejected: one explicitly configured node is "
+            "required");
         return false;
     }
     const auto& [node_id, node] = *config->GetAllNodes().begin();
     auto cpus = node.available_cpus;
     std::sort(cpus.begin(), cpus.end());
     if (node_id.empty() || cpus.empty() ||
-        std::any_of(cpus.begin(), cpus.end(), [](int cpu) {
-            return cpu < 0 || cpu >= 64;
-        }) || std::adjacent_find(cpus.begin(), cpus.end()) != cpus.end()) {
-        TLOG_ERROR("[RTU-P0] enable rejected: configured isolated CPUs must be unique and within 0..63");
+        std::any_of(cpus.begin(), cpus.end(),
+                    [](int cpu) { return cpu < 0 || cpu >= 64; }) ||
+        std::adjacent_find(cpus.begin(), cpus.end()) != cpus.end()) {
+        TLOG_ERROR(
+            "[RTU-P0] enable rejected: configured isolated CPUs must be unique "
+            "and within 0..63");
         return false;
     }
     auto state = std::make_shared<SchedInfoServiceImpl::Phase0State>();
@@ -206,7 +216,8 @@ void SchedInfoServer::PushPendingTables()
     }
     auto& state = *service_.phase0_;
     const auto connected = phase0_orchestrator_->get_connected_node_ids();
-    if (std::find(connected.begin(), connected.end(), state.node_id) == connected.end()) {
+    if (std::find(connected.begin(), connected.end(), state.node_id) ==
+        connected.end()) {
         return;
     }
     SchedInfoServiceImpl::Phase0Table table;
@@ -216,25 +227,32 @@ void SchedInfoServer::PushPendingTables()
         state.attempt->sent = true;
         table = state.attempt->candidate.table;
     }
-    // An ACK can arrive during Write; publish sent first and release the state lock.
+    // An ACK can arrive during Write; publish sent first and release the state
+    // lock.
     if (!phase0_orchestrator_->push_full_table(state.node_id, table)) {
-        SchedInfoServiceImpl::AbortPhase0(state, "full_table write failed; outcome unverified");
+        SchedInfoServiceImpl::AbortPhase0(
+            state, "full_table write failed; outcome unverified");
     }
 }
 
 const char* SchedInfoServiceImpl::Phase0OperationName(Phase0Operation operation)
 {
     switch (operation) {
-        case Phase0Operation::Replace: return "REPLACE";
-        case Phase0Operation::Add: return "ADD";
-        case Phase0Operation::Remove: return "REMOVE";
-        case Phase0Operation::Clear: return "CLEAR";
+        case Phase0Operation::Replace:
+            return "REPLACE";
+        case Phase0Operation::Add:
+            return "ADD";
+        case Phase0Operation::Remove:
+            return "REMOVE";
+        case Phase0Operation::Clear:
+            return "CLEAR";
     }
     return "UNKNOWN";
 }
 
 bool SchedInfoServiceImpl::ValidatePhase0Workloads(
-    Phase0Workloads& workloads, std::vector<ClassifiedTask>& tasks, std::string& error) const
+    Phase0Workloads& workloads, std::vector<ClassifiedTask>& tasks,
+    std::string& error) const
 {
     std::set<std::string> names;
     std::map<uint64_t, std::string> workload_hashes;
@@ -244,41 +262,51 @@ bool SchedInfoServiceImpl::ValidatePhase0Workloads(
     for (auto& [id, workload] : workloads) {
         if (!valid_identifier(id) || workload.tasks().empty() ||
             workload.temporal_class() != TEMPORAL_PERIODIC) {
-            error = "expected TT workload, tasks and 1..15-byte ASCII workload ID";
+            error =
+                "expected TT workload, tasks and 1..15-byte ASCII workload ID";
             return false;
         }
-        if (!workload_hashes.emplace(GlobalScheduler::fnv1a_hash(id.c_str()), id).second) {
+        if (!workload_hashes
+                 .emplace(GlobalScheduler::fnv1a_hash(id.c_str()), id)
+                 .second) {
             error = "workload hash collision";
             return false;
         }
-        if (tasks.size() + static_cast<size_t>(workload.tasks_size()) > kMaxTasks) {
+        if (tasks.size() + static_cast<size_t>(workload.tasks_size()) >
+            kMaxTasks) {
             error = "unique task capacity exceeds 32";
             return false;
         }
         for (auto& task : *workload.mutable_tasks()) {
-            if (!valid_identifier(task.name()) || !names.insert(task.name()).second ||
-                !task_hashes.emplace(GlobalScheduler::fnv1a_hash(task.name().c_str()),
-                                     task.name()).second) {
+            if (!valid_identifier(task.name()) ||
+                !names.insert(task.name()).second ||
+                !task_hashes
+                     .emplace(GlobalScheduler::fnv1a_hash(task.name().c_str()),
+                              task.name())
+                     .second) {
                 error = "invalid, duplicate or colliding task ID";
                 return false;
             }
             const auto owner = phase0_->task_workloads.find(task.name());
             if (owner != phase0_->task_workloads.end() && owner->second != id) {
-                error = "task identity belongs to another workload in this trial";
+                error =
+                    "task identity belongs to another workload in this trial";
                 return false;
             }
             if (!task.node_id().empty() && task.node_id() != phase0_->node_id) {
                 error = "task targets a different node";
                 return false;
             }
-            if (task.period() <= 0 || task.runtime() <= 0 || task.deadline() < 0 ||
-                task.max_dmiss() < 0 || task.release_time() != 0) {
+            if (task.period() <= 0 || task.runtime() <= 0 ||
+                task.deadline() < 0 || task.max_dmiss() < 0 ||
+                task.release_time() != 0) {
                 error = "invalid timing/limit or unsupported release time";
                 return false;
             }
             task.set_node_id(phase0_->node_id);
             if (task.deadline() == 0) task.set_deadline(task.period());
-            if (task.runtime() > task.deadline() || task.deadline() > task.period()) {
+            if (task.runtime() > task.deadline() ||
+                task.deadline() > task.period()) {
                 error = "expected runtime <= deadline <= period";
                 return false;
             }
@@ -304,7 +332,8 @@ bool SchedInfoServiceImpl::ValidatePhase0Workloads(
             }
             periods.push_back(classified.period_us);
             tasks.push_back(std::move(classified));
-            hyperperiod = std::max(hyperperiod, static_cast<uint32_t>(task.period()));
+            hyperperiod =
+                std::max(hyperperiod, static_cast<uint32_t>(task.period()));
         }
     }
     if (!node_periods_are_harmonic(std::move(periods))) {
@@ -321,19 +350,22 @@ bool SchedInfoServiceImpl::ValidatePhase0Workloads(
     return true;
 }
 
-bool SchedInfoServiceImpl::ValidatePhase0Table(const Phase0Table& table, std::string& error) const
+bool SchedInfoServiceImpl::ValidatePhase0Table(const Phase0Table& table,
+                                               std::string& error) const
 {
     const uint64_t h = table.hyperperiod_us();
-    if (table.table_id().empty() || table.node_id() != phase0_->node_id || h == 0 ||
-        h > std::numeric_limits<uint64_t>::max() / 1000 ||
+    if (table.table_id().empty() || table.node_id() != phase0_->node_id ||
+        h == 0 || h > std::numeric_limits<uint64_t>::max() / 1000 ||
         table.epoch_ns() > std::numeric_limits<uint64_t>::max() - h * 1000) {
         error = "invalid table identity or unrepresentable time grid";
         return false;
     }
     size_t slots = 0;
     for (const auto& partition : table.partitions()) {
-        if (!partition.cpuset().isolated() || partition.cpuset().cpus_size() != 1) {
-            error = "generated table must contain one isolated CPU per partition";
+        if (!partition.cpuset().isolated() ||
+            partition.cpuset().cpus_size() != 1) {
+            error =
+                "generated table must contain one isolated CPU per partition";
             return false;
         }
         const int partition_cpu = static_cast<int>(partition.cpuset().cpus(0));
@@ -352,7 +384,8 @@ bool SchedInfoServiceImpl::ValidatePhase0Table(const Phase0Table& table, std::st
                 if (slot.duration_us() == 0 || slot.deadline_us() == 0 ||
                     uint64_t{slot.offset_us()} + slot.duration_us() > h ||
                     slot.cpu() != partition.cpuset().cpus(0)) {
-                    error = "generated slot is outside its partition's fixed grid";
+                    error =
+                        "generated slot is outside its partition's fixed grid";
                     return false;
                 }
                 ++slots;
@@ -368,23 +401,29 @@ bool SchedInfoServiceImpl::ValidatePhase0Table(const Phase0Table& table, std::st
 
 bool SchedInfoServiceImpl::PreparePhase0Candidate(
     Phase0Operation operation, const std::vector<SchedInfo>& inputs,
-    const std::vector<std::string>& removals, OAttempt& attempt, std::string& error)
+    const std::vector<std::string>& removals, OAttempt& attempt,
+    std::string& error)
 {
     auto& state = *phase0_;
-    auto configured_cpus = node_config_manager_->GetAvailableCpus(state.node_id);
+    auto configured_cpus =
+        node_config_manager_->GetAvailableCpus(state.node_id);
     std::sort(configured_cpus.begin(), configured_cpus.end());
     if (node_config_manager_->GetAllNodes().size() != 1 ||
         configured_cpus != state.cpus) {
         error = "node/CPU configuration changed during the trial";
         return false;
     }
-    auto workloads = state.confirmed ? state.confirmed->workloads : Phase0Workloads{};
-    if (operation == Phase0Operation::Replace || operation == Phase0Operation::Clear) {
+    auto workloads =
+        state.confirmed ? state.confirmed->workloads : Phase0Workloads{};
+    if (operation == Phase0Operation::Replace ||
+        operation == Phase0Operation::Clear) {
         workloads.clear();
     }
     if ((operation == Phase0Operation::Add && inputs.empty()) ||
         (operation == Phase0Operation::Remove && removals.empty()) ||
-        ((operation == Phase0Operation::Remove || operation == Phase0Operation::Clear) && !inputs.empty()) ||
+        ((operation == Phase0Operation::Remove ||
+          operation == Phase0Operation::Clear) &&
+         !inputs.empty()) ||
         (operation != Phase0Operation::Remove && !removals.empty())) {
         error = "invalid operation arguments";
         return false;
@@ -409,15 +448,19 @@ bool SchedInfoServiceImpl::PreparePhase0Candidate(
         add_target(id);
     }
     if (operation == Phase0Operation::Clear && state.confirmed) {
-        for (const auto& [id, workload] : state.confirmed->workloads) add_target(id);
+        for (const auto& [id, workload] : state.confirmed->workloads)
+            add_target(id);
     }
     std::vector<ClassifiedTask> tasks;
     if (!ValidatePhase0Workloads(workloads, tasks, error)) return false;
     if (state.confirmed) {
         for (const auto& [id, previous] : state.confirmed->workloads) {
             auto retained = workloads.find(id);
-            if (retained != workloads.end() && !same_parameters(previous, retained->second)) {
-                error = "retained workload parameters changed; MODIFY is outside Phase 0";
+            if (retained != workloads.end() &&
+                !same_parameters(previous, retained->second)) {
+                error =
+                    "retained workload parameters changed; MODIFY is outside "
+                    "Phase 0";
                 return false;
             }
         }
@@ -431,25 +474,27 @@ bool SchedInfoServiceImpl::PreparePhase0Candidate(
         table = state.confirmed->table;
         table.clear_partitions();
     } else {
-        auto result = global_scheduler_->generate_schedule(state.node_id, tasks);
+        auto result =
+            global_scheduler_->generate_schedule(state.node_id, tasks);
         if (std::holds_alternative<InfeasibleError>(result)) {
             error = std::get<InfeasibleError>(result).details;
             return false;
         }
         table = std::move(std::get<Phase0Table>(result));
         if (state.confirmed &&
-            !expand_phase0_table(table,
-                                 state.confirmed->table.hyperperiod_us(),
+            !expand_phase0_table(table, state.confirmed->table.hyperperiod_us(),
                                  error)) {
             return false;
         }
     }
     if (state.confirmed) {
         table.set_epoch_ns(state.confirmed->table.epoch_ns());
-        if (operation == Phase0Operation::Add || operation == Phase0Operation::Remove) {
+        if (operation == Phase0Operation::Add ||
+            operation == Phase0Operation::Remove) {
             for (const auto& [id, previous] : state.confirmed->workloads) {
                 if (workloads.count(id) &&
-                    workload_slots(table, id) != workload_slots(state.confirmed->table, id)) {
+                    workload_slots(table, id) !=
+                        workload_slots(state.confirmed->table, id)) {
                     error = "generated schedule moves retained workload slots";
                     return false;
                 }
@@ -463,7 +508,10 @@ bool SchedInfoServiceImpl::PreparePhase0Candidate(
     table.set_table_id("rtu-p0-" + std::to_string(state.next_table_id));
     if (!ValidatePhase0Table(table, error)) return false;
     ++state.next_table_id;
-    attempt = {{std::move(workloads), std::move(table)}, operation, std::move(targets), false};
+    attempt = {{std::move(workloads), std::move(table)},
+               operation,
+               std::move(targets),
+               false};
     return true;
 }
 
@@ -475,18 +523,24 @@ bool SchedInfoServiceImpl::SubmitPhase0Update(
     auto& state = *phase0_;
     std::unique_lock<std::mutex> lock(state.mutex, std::try_to_lock);
     if (!lock.owns_lock()) {
-        TLOG_WARN("[RTU-P0] node_id=", state.node_id, " op=", Phase0OperationName(operation),
+        TLOG_WARN("[RTU-P0] node_id=", state.node_id,
+                  " op=", Phase0OperationName(operation),
                   " result=rejected reason=busy");
         return false;
     }
     std::string error;
     OAttempt candidate;
     bool prepared = false;
-    if (state.stopped) error = "trial stopped; result/state is unverified";
-    else if (state.attempt) error = "busy: update in progress";
-    else prepared = PreparePhase0Candidate(operation, inputs, removals, candidate, error);
+    if (state.stopped)
+        error = "trial stopped; result/state is unverified";
+    else if (state.attempt)
+        error = "busy: update in progress";
+    else
+        prepared = PreparePhase0Candidate(operation, inputs, removals,
+                                          candidate, error);
     if (!prepared) {
-        TLOG_WARN("[RTU-P0] node_id=", state.node_id, " op=", Phase0OperationName(operation),
+        TLOG_WARN("[RTU-P0] node_id=", state.node_id,
+                  " op=", Phase0OperationName(operation),
                   " result=rejected reason=", error);
         return false;
     }
@@ -494,20 +548,23 @@ bool SchedInfoServiceImpl::SubmitPhase0Update(
     state.attempt = std::move(candidate);
     TLOG_INFO("[RTU-P0] node_id=", state.node_id,
               " table_id=", state.attempt->candidate.table.table_id(),
-              " op=", Phase0OperationName(operation), " target_workloads=", state.attempt->targets,
-              " result=staged");
+              " op=", Phase0OperationName(operation),
+              " target_workloads=", state.attempt->targets, " result=staged");
     return true;
 }
 
 void SchedInfoServiceImpl::HandlePhase0Ack(
-    Phase0State& state, const std::string& node_id, const timpani::node::v1::TableApplied& applied)
+    Phase0State& state, const std::string& node_id,
+    const timpani::node::v1::TableApplied& applied)
 {
     std::lock_guard<std::mutex> lock(state.mutex);
-    if (state.stopped || !state.attempt || !state.attempt->sent || node_id != state.node_id ||
+    if (state.stopped || !state.attempt || !state.attempt->sent ||
+        node_id != state.node_id ||
         applied.table_id() != state.attempt->candidate.table.table_id()) {
         state.stopped = true;
-        TLOG_ERROR("[RTU-P0] node_id=", node_id, " table_id=", applied.table_id(),
-                   " result=trial_failed reason=unexpected ACK or stopped trial");
+        TLOG_ERROR(
+            "[RTU-P0] node_id=", node_id, " table_id=", applied.table_id(),
+            " result=trial_failed reason=unexpected ACK or stopped trial");
         state.settled.notify_all();
         return;
     }
@@ -518,7 +575,8 @@ void SchedInfoServiceImpl::HandlePhase0Ack(
               " reason=", applied.error());
     if (applied.success()) {
         for (const auto& [id, workload] : state.attempt->candidate.workloads) {
-            for (const auto& task : workload.tasks()) state.task_workloads.emplace(task.name(), id);
+            for (const auto& task : workload.tasks())
+                state.task_workloads.emplace(task.name(), id);
         }
         state.confirmed = std::move(state.attempt->candidate);
         state.changed = true;
@@ -531,7 +589,8 @@ void SchedInfoServiceImpl::HandlePhase0Ack(
     state.settled.notify_all();
 }
 
-void SchedInfoServiceImpl::AbortPhase0Locked(Phase0State& state, const std::string& reason)
+void SchedInfoServiceImpl::AbortPhase0Locked(Phase0State& state,
+                                             const std::string& reason)
 {
     state.stopped = true;
     TLOG_ERROR("[RTU-P0] node_id=", state.node_id, " table_id=",
@@ -540,14 +599,16 @@ void SchedInfoServiceImpl::AbortPhase0Locked(Phase0State& state, const std::stri
     state.settled.notify_all();
 }
 
-void SchedInfoServiceImpl::AbortPhase0(Phase0State& state, const std::string& reason)
+void SchedInfoServiceImpl::AbortPhase0(Phase0State& state,
+                                       const std::string& reason)
 {
     std::lock_guard<std::mutex> lock(state.mutex);
     AbortPhase0Locked(state, reason);
 }
 
-bool SchedInfoServiceImpl::RemovePhase0Workload(
-    const std::string& workload_id, std::string* resolved_id, bool trigger_push)
+bool SchedInfoServiceImpl::RemovePhase0Workload(const std::string& workload_id,
+                                                std::string* resolved_id,
+                                                bool trigger_push)
 {
     auto& state = *phase0_;
     std::string actual_id;
@@ -560,8 +621,8 @@ bool SchedInfoServiceImpl::RemovePhase0Workload(
         uint64_t hash = 0;
         const bool hex = workload_id.rfind("0x", 0) == 0;
         const char* end = workload_id.data() + workload_id.size();
-        const auto parsed = std::from_chars(workload_id.data() + (hex ? 2 : 0), end,
-                                            hash, hex ? 16 : 10);
+        const auto parsed = std::from_chars(workload_id.data() + (hex ? 2 : 0),
+                                            end, hash, hex ? 16 : 10);
         auto resolve = [&](const Phase0Workloads& workloads) {
             for (const auto& [name, workload] : workloads) {
                 if (name == workload_id ||
@@ -573,7 +634,8 @@ bool SchedInfoServiceImpl::RemovePhase0Workload(
             }
         };
         if (state.confirmed) resolve(state.confirmed->workloads);
-        if (actual_id.empty() && state.attempt) resolve(state.attempt->candidate.workloads);
+        if (actual_id.empty() && state.attempt)
+            resolve(state.attempt->candidate.workloads);
     }
     if (actual_id.empty()) {
         TLOG_WARN("[RTU-P0] unknown workload for removal: ", workload_id);
@@ -583,7 +645,7 @@ bool SchedInfoServiceImpl::RemovePhase0Workload(
     auto completion =
         trigger_push ? nullptr : std::make_shared<OAttemptCompletion>();
     if (!SubmitPhase0Update(Phase0Operation::Remove, {}, {actual_id},
-                           completion)) {
+                            completion)) {
         return false;
     }
     if (trigger_push) return true;
@@ -596,17 +658,20 @@ bool SchedInfoServiceImpl::RemovePhase0Workload(
         // An unacknowledged STOP attempt leaves node state unverified; stop
         // the trial so a late ACK cannot promote removal after reporting
         // failure to Pullpiri, and subsequent requests fail as stopped.
-        AbortPhase0Locked(state, "recovery STOP ACK timeout; outcome unverified");
+        AbortPhase0Locked(state,
+                          "recovery STOP ACK timeout; outcome unverified");
     }
     const bool removed = settled && !state.stopped && completion->completed &&
                          completion->success;
     const char* reply = removed ? "confirmed" : settled ? "failed" : "timeout";
     if (removed) {
-        TLOG_INFO("[RTU-P0] node_id=", state.node_id, " recovery=STOP target_workloads=",
-                  actual_id, " reply=", reply);
+        TLOG_INFO("[RTU-P0] node_id=", state.node_id,
+                  " recovery=STOP target_workloads=", actual_id,
+                  " reply=", reply);
     } else {
-        TLOG_WARN("[RTU-P0] node_id=", state.node_id, " recovery=STOP target_workloads=",
-                  actual_id, " reply=", reply);
+        TLOG_WARN("[RTU-P0] node_id=", state.node_id,
+                  " recovery=STOP target_workloads=", actual_id,
+                  " reply=", reply);
     }
     return removed;
 }

@@ -334,8 +334,8 @@ bool GlobalScheduler::assign_cpus(const std::string& node_id,
             cpu_schedules[pinned_cpu].u_tt += wl_util;
             tt_workload_cpu[wl_id] = pinned_cpu;
             TLOG_INFO("  TT workload '", wl_id, "' → CPU ", pinned_cpu,
-                      " (pinned, ", task_indices.size(), " tasks, U_tt=",
-                      cpu_schedules[pinned_cpu].u_tt, ")");
+                      " (pinned, ", task_indices.size(),
+                      " tasks, U_tt=", cpu_schedules[pinned_cpu].u_tt, ")");
         }
     }
 

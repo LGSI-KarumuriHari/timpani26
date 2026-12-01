@@ -19,7 +19,8 @@ class OrchestratorServiceTestPeer
     static void SetAppliedCallback(
         timpani::orchestrator::OrchestratorServiceImpl& service,
         std::function<void(const std::string&,
-                           const timpani::node::v1::TableApplied&)> callback)
+                           const timpani::node::v1::TableApplied&)>
+            callback)
     {
         service.phase0_ack_ = std::move(callback);
     }
@@ -305,8 +306,8 @@ TEST_F(OrchestratorServiceTest, FaultForwardingDoesNotBlockTableApplied)
     applied_event.mutable_applied()->set_table_id("blocked-fault");
     applied_event.mutable_applied()->set_success(true);
     ASSERT_TRUE(stream_->Write(applied_event));
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(500);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     while (!applied.load(std::memory_order_acquire) &&
            std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 #include "orchestrator_service.h"
+
+#include <iostream>
+
 #include "fault_client.h"
 #include "tlog.h"
-#include <iostream>
 
 namespace timpani {
 namespace orchestrator {
@@ -47,9 +49,10 @@ void OrchestratorServiceImpl::forward_faults()
                 fault.workload_id, fault.node_id, fault.task_id,
                 static_cast<schedinfo::v1::FaultType>(fault.fault_type),
                 fault.dmiss_count)) {
-            TLOG_WARN("[Orchestrator] Fault forwarding failed (queued for "
-                      "retry if enabled): workload=", fault.workload_id,
-                      " task=", fault.task_id);
+            TLOG_WARN(
+                "[Orchestrator] Fault forwarding failed (queued for "
+                "retry if enabled): workload=",
+                fault.workload_id, " task=", fault.task_id);
         }
     }
 }
@@ -67,12 +70,16 @@ grpc::Status OrchestratorServiceImpl::NodeStream(
         if (phase0_ack_) {
             if (current_node->node_id.empty() &&
                 (!event.has_ready() || event.node_id() != phase0_node_id_)) {
-                TLOG_ERROR("[RTU-P0] rejected NodeStream identity: ", event.node_id());
-                return {grpc::StatusCode::INVALID_ARGUMENT, "expected configured node readiness"};
+                TLOG_ERROR("[RTU-P0] rejected NodeStream identity: ",
+                           event.node_id());
+                return {grpc::StatusCode::INVALID_ARGUMENT,
+                        "expected configured node readiness"};
             }
-            if (!current_node->node_id.empty() && event.node_id() != current_node->node_id) {
+            if (!current_node->node_id.empty() &&
+                event.node_id() != current_node->node_id) {
                 phase0_abort_("NodeStream event changed node identity");
-                result = {grpc::StatusCode::INVALID_ARGUMENT, "node identity changed"};
+                result = {grpc::StatusCode::INVALID_ARGUMENT,
+                          "node identity changed"};
                 break;
             }
         }
@@ -80,7 +87,8 @@ grpc::Status OrchestratorServiceImpl::NodeStream(
             std::lock_guard<std::mutex> lock(nodes_mutex_);
             if (phase0_ack_ && connected_nodes_.count(event.node_id())) {
                 TLOG_ERROR("[RTU-P0] duplicate NodeStream: ", event.node_id());
-                return {grpc::StatusCode::ALREADY_EXISTS, "node already connected"};
+                return {grpc::StatusCode::ALREADY_EXISTS,
+                        "node already connected"};
             }
             current_node->node_id = event.node_id();
             connected_nodes_[current_node->node_id] = current_node;
@@ -99,7 +107,8 @@ grpc::Status OrchestratorServiceImpl::NodeStream(
     }
 
     if (!current_node->node_id.empty()) {
-        if (phase0_abort_) phase0_abort_("NodeStream disconnected; no automatic replay");
+        if (phase0_abort_)
+            phase0_abort_("NodeStream disconnected; no automatic replay");
         {
             std::lock_guard<std::mutex> lock(nodes_mutex_);
             auto it = connected_nodes_.find(current_node->node_id);
@@ -170,11 +179,9 @@ void OrchestratorServiceImpl::handle_fault_info(const FaultInfo& fault, Connecte
                        dropped.task_id, " (node=", dropped.node_id,
                        "), which will not be forwarded to Pullpiri");
         }
-        fault_queue_.push_back(PendingFault{std::move(workload_id),
-                                             node.node_id,
-                                             std::move(task_id),
-                                             static_cast<int>(proto_fault_type),
-                                             fault.dmiss_count()});
+        fault_queue_.push_back(PendingFault{
+            std::move(workload_id), node.node_id, std::move(task_id),
+            static_cast<int>(proto_fault_type), fault.dmiss_count()});
     }
     fault_queue_cv_.notify_one();
 }
@@ -209,8 +216,9 @@ bool OrchestratorServiceImpl::push_full_table(const std::string& node_id, const 
 
 bool OrchestratorServiceImpl::push_update(const std::string& node_id, const ScheduleTableUpdate& update) {
     if (phase0_ack_) {
-        TLOG_ERROR("[RTU-P0] node_id=", node_id, " table_id=", update.table_id(),
-                   " result=rejected reason=incremental updates are outside Phase 0");
+        TLOG_ERROR(
+            "[RTU-P0] node_id=", node_id, " table_id=", update.table_id(),
+            " result=rejected reason=incremental updates are outside Phase 0");
         return false;
     }
     std::shared_ptr<ConnectedNode> target_node;

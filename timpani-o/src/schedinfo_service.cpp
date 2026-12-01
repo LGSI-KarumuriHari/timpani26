@@ -36,7 +36,8 @@ Status SchedInfoServiceImpl::AddSchedInfo(ServerContext* context,
                                           Response* reply)
 {
     if (phase0_) {
-        reply->set_status(SubmitPhase0Update(Phase0Operation::Add, {*request}) ? 0 : -1);
+        reply->set_status(
+            SubmitPhase0Update(Phase0Operation::Add, {*request}) ? 0 : -1);
         return Status::OK;
     }
     TLOG_INFO("Received SchedInfo: ", request->workload_id(), " with ",

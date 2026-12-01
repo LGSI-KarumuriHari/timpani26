@@ -35,8 +35,7 @@ static inline uint32_t ttsched_shm_reset(
 
     __atomic_store_n(&shm->magic, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&shm->n_tasks, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION,
-                     __ATOMIC_RELAXED);
+    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION, __ATOMIC_RELAXED);
     __atomic_store_n(&shm->generation, gen, __ATOMIC_RELEASE);
     return gen;
 }
@@ -49,8 +48,7 @@ static inline uint32_t ttsched_shm_begin_publish(
 
     gen += (gen & 1u) ? 2u : 1u;
     __atomic_store_n(&shm->magic, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION,
-                     __ATOMIC_RELAXED);
+    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION, __ATOMIC_RELAXED);
     __atomic_store_n(&shm->generation, gen, __ATOMIC_RELAXED);
     /* A reader that observes any later field store also observes @gen. */
     __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -86,12 +84,10 @@ static inline uint32_t ttsched_shm_publish_release(
     const uint32_t base_version =
         __atomic_load_n(&release->version, __ATOMIC_RELAXED) & ~1u;
 
-    __atomic_store_n(&release->version, base_version + 1u,
-                     __ATOMIC_SEQ_CST);
+    __atomic_store_n(&release->version, base_version + 1u, __ATOMIC_SEQ_CST);
     __atomic_store_n(&release->counter, next_counter, __ATOMIC_SEQ_CST);
     __atomic_store_n(&release->deadline_ns, deadline_ns, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&release->version, base_version + 2u,
-                     __ATOMIC_SEQ_CST);
+    __atomic_store_n(&release->version, base_version + 2u, __ATOMIC_SEQ_CST);
     __atomic_store_n(counter, next_counter, __ATOMIC_RELEASE);
     return next_counter;
 }
@@ -108,8 +104,7 @@ static inline uint32_t ttsched_shm_end_publish(
 {
     uint32_t gen = publishing + 1u;
 
-    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION,
-                     __ATOMIC_RELAXED);
+    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION, __ATOMIC_RELAXED);
     __atomic_store_n(&shm->generation, gen, __ATOMIC_RELEASE);
     __atomic_store_n(&shm->magic, TIMPANI_TTSCHED_MAGIC, __ATOMIC_RELEASE);
     return gen;
@@ -197,8 +192,7 @@ static inline int ttsched_shm_read(
     snap->generation = 0;
     snap->idx = -1;
     snap->counter = 0;
-    if (!ttsched_shm_read_begin(shm, &gen, &snap->magic_ok,
-                                &snap->version_ok))
+    if (!ttsched_shm_read_begin(shm, &gen, &snap->magic_ok, &snap->version_ok))
         return 0;
 
     n = ttsched_shm_load_n_tasks(shm);

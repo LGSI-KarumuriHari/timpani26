@@ -174,7 +174,8 @@ int main(int argc, char** argv)
         g_orchestrator_service =
             std::make_unique<timpani::orchestrator::OrchestratorServiceImpl>();
     }
-    if (!RunSchedInfoServer(sinfo_port, sinfo_server, node_config_manager, recovery_service, phase0)) {
+    if (!RunSchedInfoServer(sinfo_port, sinfo_server, node_config_manager,
+                            recovery_service, phase0)) {
         return EXIT_FAILURE;
     }
 

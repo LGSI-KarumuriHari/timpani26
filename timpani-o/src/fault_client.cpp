@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "fault_client.h"
+
 #include <chrono>
 #include <iostream>
 
 #include "tlog.h"
-#include "fault_client.h"
 
 FaultServiceClient& FaultServiceClient::GetInstance()
 {
@@ -122,11 +123,11 @@ void FaultServiceClient::EnqueueRetryLocked(const FaultInfo& request)
         retry_queue_.pop_front();
         dropped_fault_count_++;
         TLOG_ERROR("Fault retry queue full (", kMaxRetryQueue,
-                   "). Dropping oldest fault event ",
-                   dropped.workload_id(), "/", dropped.task_name(),
-                   " (node=", dropped.node_id(),
+                   "). Dropping oldest fault event ", dropped.workload_id(),
+                   "/", dropped.task_name(), " (node=", dropped.node_id(),
                    "), which will not be delivered to Pullpiri. "
-                   "Dropped so far: ", dropped_fault_count_);
+                   "Dropped so far: ",
+                   dropped_fault_count_);
     }
 
     retry_queue_.push_back(request);

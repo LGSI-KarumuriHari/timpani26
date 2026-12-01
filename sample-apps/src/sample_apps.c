@@ -659,8 +659,8 @@ int main(int argc, char* argv[])
         {0, 0, 0, 0}};
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "p:d:r:P:a:l:stbchV",
-                              long_options, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "p:d:r:P:a:l:stbchV", long_options,
+                              NULL)) != -1) {
         switch (opt) {
             case 'p':
                 task_config.period_ms = strtoul(optarg, NULL, 10);

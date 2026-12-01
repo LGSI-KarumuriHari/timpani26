@@ -4,7 +4,7 @@
 #pragma once
 
 #include <grpcpp/grpcpp.h>
-#include "proto/node_control.grpc.pb.h"
+
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -14,6 +14,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "proto/node_control.grpc.pb.h"
 
 class OrchestratorServiceTestPeer;
 class SchedInfoServer;
@@ -38,25 +40,25 @@ public:
     std::vector<std::string> get_connected_node_ids();
 
 private:
-    friend class ::OrchestratorServiceTestPeer;
-    friend class ::SchedInfoServer;
+  friend class ::OrchestratorServiceTestPeer;
+  friend class ::SchedInfoServer;
 
-    static constexpr size_t kMaxFaultQueue = 1024;
-    struct PendingFault {
-        std::string workload_id;
-        std::string node_id;
-        std::string task_id;
-        int fault_type = 0;
-        uint32_t dmiss_count = 0;
-    };
+  static constexpr size_t kMaxFaultQueue = 1024;
+  struct PendingFault {
+      std::string workload_id;
+      std::string node_id;
+      std::string task_id;
+      int fault_type = 0;
+      uint32_t dmiss_count = 0;
+  };
 
-    std::string phase0_node_id_;
-    std::function<void(const std::string&, const TableApplied&)> phase0_ack_;
-    std::function<void(const std::string&)> phase0_abort_;
-    struct ConnectedNode {
-        std::string node_id;
-        grpc::ServerReaderWriter<ControlCommand, NodeEvent>* stream;
-        std::mutex write_mutex; // Protect stream writes
+  std::string phase0_node_id_;
+  std::function<void(const std::string&, const TableApplied&)> phase0_ack_;
+  std::function<void(const std::string&)> phase0_abort_;
+  struct ConnectedNode {
+      std::string node_id;
+      grpc::ServerReaderWriter<ControlCommand, NodeEvent>* stream;
+      std::mutex write_mutex;  // Protect stream writes
     };
 
     std::mutex nodes_mutex_;
