@@ -382,6 +382,12 @@ int main(int argc, char** argv)
     try {
         // 1. Initialize BPF Loader and ensure safe termination
         timpani::node::BpfLoader bpf_loader;
+        if (runtime_options.runtime_table_update_phase0) {
+            // Fix banking_enabled=1 in BPF .rodata before load/attach so
+            // callbacks take symmetric per-bank refs from the first event.
+            // Legacy mode keeps banking_enabled=0 (ref-count-free path).
+            bpf_loader.enable_banking();
+        }
         if (!bpf_loader.load_programs()) {
             std::cerr << "Failed to load BPF programs." << std::endl;
             return 1;

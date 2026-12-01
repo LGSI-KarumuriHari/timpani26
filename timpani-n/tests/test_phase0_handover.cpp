@@ -460,6 +460,7 @@ TEST_F(HandoverTest, FirstTableAppliesAtTheFirstBoundaryAfterTheMargin)
 
     EXPECT_EQ(generation(), base + 2);
     EXPECT_EQ(world_.shm.magic, TIMPANI_TTSCHED_MAGIC);
+    EXPECT_EQ(world_.shm.version, TIMPANI_TTSCHED_VERSION);
     EXPECT_EQ(world_.shm.n_tasks, 3u);
     EXPECT_EQ(world_.shm.tasks[0].counter, 2u);  // two real w1_fast fires
     EXPECT_EQ(world_.shm.tasks[2].counter, 1u);
@@ -616,6 +617,7 @@ TEST_F(HandoverTest, NeverQuiescentIsRejectedAfterEightBoundaries)
     EXPECT_EQ(world_.bank, 1);
     EXPECT_EQ(generation(), base);
     EXPECT_EQ(world_.shm.magic, TIMPANI_TTSCHED_MAGIC);
+    EXPECT_EQ(world_.shm.version, TIMPANI_TTSCHED_VERSION);
     EXPECT_EQ(world_.state.phase.load(), p0::Phase::kIdle);
     EXPECT_GE(world_.now, t0 + 8 * kH);
     const std::vector<Fire> fires = fires_between(t0, t0 + 8 * kH);
@@ -704,6 +706,7 @@ TEST_F(HandoverTest, CommitPreemptedPastTheBoundaryFailsWithTheGateOpen)
     EXPECT_FALSE(world_.gate);
     EXPECT_EQ(generation(), base);
     EXPECT_EQ(world_.shm.magic, TIMPANI_TTSCHED_MAGIC);
+    EXPECT_EQ(world_.shm.version, TIMPANI_TTSCHED_VERSION);
     EXPECT_EQ(world_.selects, 1);
     world_.run_until(t1 + 2 * kH);
     EXPECT_TRUE(fires_between(t1, t1 + 2 * kH).empty());
@@ -1101,6 +1104,8 @@ TEST(Phase0RealThreads, HandsOverAtABoundaryWhileTheRtThreadRuns)
     EXPECT_FALSE(platform.gate.load());
     EXPECT_EQ(__atomic_load_n(&shm.magic, __ATOMIC_ACQUIRE),
               TIMPANI_TTSCHED_MAGIC);
+    EXPECT_EQ(__atomic_load_n(&shm.version, __ATOMIC_ACQUIRE),
+              TIMPANI_TTSCHED_VERSION);
 }
 
 }  // namespace

@@ -143,12 +143,25 @@ namespace timpani {
 namespace node {
 
 BpfLoader::BpfLoader()
-    : active_map_idx_(0), isolated_cpu_mask_(0), skel_(nullptr)
+    : active_map_idx_(0),
+      isolated_cpu_mask_(0),
+      banking_enabled_(false),
+      skel_(nullptr)
 {
 }
 
 BpfLoader::~BpfLoader() {
     unload_programs();
+}
+
+void BpfLoader::enable_banking() {
+    if (skel_) {
+        std::cerr << "[BpfLoader] Ignoring enable_banking() after BPF "
+                     "programs are loaded; call before load_programs()."
+                  << std::endl;
+        return;
+    }
+    banking_enabled_ = true;
 }
 
 bool BpfLoader::load_programs() {
@@ -183,9 +196,11 @@ bool BpfLoader::load_programs() {
     // skeleton exposes it via ->rodata (writable before load, read-only after).
     // The BPF init() callback reads this to create per-CPU TT DSQs.
     skel_->rodata->isolated_cpu_mask = iso_mask;
+    skel_->rodata->banking_enabled = banking_enabled_ ? 1u : 0u;
     std::cout << "[BpfLoader] Injecting isolated_cpu_mask=0x"
               << std::hex << iso_mask << std::dec
-              << " into BPF global" << std::endl;
+              << " banking_enabled=" << (banking_enabled_ ? 1 : 0)
+              << " into BPF .rodata" << std::endl;
 
     // Load (verifier runs here) then attach (init() called here)
     if (timpani_bpf__load(skel_) != 0) {

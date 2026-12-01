@@ -9,6 +9,11 @@
 
 #define TIMPANI_TTSCHED_MAGIC \
     0x54494D50U /* "TIMP" — set when schedule is ready */
+/* Protocol version of the /timpani_ttsched layout. Version 2 is the
+ * even/odd generation publication protocol. A reader that observes a
+ * different value is paired with an incompatible daemon and must fail
+ * loudly instead of silently skipping work. */
+#define TIMPANI_TTSCHED_VERSION 2U
 #define TIMPANI_MAX_TASKS 32
 
 /**
@@ -39,7 +44,7 @@ struct timpani_ttsched_shm {
         magic; /* TIMPANI_TTSCHED_MAGIC when schedule is ready, 0 otherwise */
     uint32_t n_tasks; /* number of active task slots (atomic RELEASE write) */
     uint32_t generation; /* even when stable, odd while being published */
-    uint32_t _pad;
+    uint32_t version; /* TIMPANI_TTSCHED_VERSION of the writing daemon */
     struct timpani_task_slot tasks[TIMPANI_MAX_TASKS];
     struct timpani_tt_release releases[TIMPANI_MAX_TASKS];
 };

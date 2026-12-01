@@ -6,6 +6,7 @@
 #ifndef FAULT_CLIENT_H
 #define FAULT_CLIENT_H
 
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -71,6 +72,7 @@ class FaultServiceClient
     std::unique_ptr<FaultService::Stub> stub_;
     bool initialized_;
     std::deque<FaultInfo> retry_queue_;
+    uint64_t dropped_fault_count_ = 0;
     std::mutex mutex_;
 };
 

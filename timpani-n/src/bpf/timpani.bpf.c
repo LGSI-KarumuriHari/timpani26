@@ -27,6 +27,12 @@
  * Used by select_cpu() and enqueue() to validate assigned_cpu. */
 volatile const __u64 isolated_cpu_mask = 0;
 
+/* Load-time 2-bank mode selector injected into .rodata before load/attach.
+ * Fixed for the lifetime of the attached scheduler so callbacks never race
+ * a legacy-to-banked transition: 0 (legacy) skips bank ref-count atomics
+ * on both acquire and release; 1 (Phase 0) takes symmetric per-bank refs. */
+volatile const __u32 banking_enabled = 0;
+
 /*
  * 2-bank handover control (DESIGN PHASE-4 / D-02).
  * Lives in .bss so BpfLoader can write it via the skeleton bss map.
@@ -440,12 +446,22 @@ static __always_inline __u32 current_bank(void)
 
 static __always_inline void release_bank_ref(__u32 bank)
 {
+    if (!banking_enabled)
+        return;
     if (bank < 2)
         __sync_fetch_and_sub(&kernel_control.bank_active_refs[bank], 1);
 }
 
 static __always_inline bool acquire_current_bank(__u32* bank)
 {
+    /* Legacy single-bank mode: banking_enabled is fixed at 0 in .rodata
+     * before attach, so no bank flip can race the callback and both acquire
+     * and release skip the per-bank reference count atomics. */
+    if (!banking_enabled) {
+        *bank = current_bank();
+        return true;
+    }
+
 #pragma unroll
     for (int attempt = 0; attempt < 4; ++attempt) {
         __u32 selected = current_bank();

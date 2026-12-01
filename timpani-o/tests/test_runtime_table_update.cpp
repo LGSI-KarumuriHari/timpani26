@@ -740,8 +740,11 @@ TEST(Phase0ConfigurationTest, TwoConfiguredCpusAcceptDistributedPhase0Table)
     SchedInfoServer server(config);
     ASSERT_TRUE(server.EnablePhase0(orchestrator));
 
+    // W1 (U=0.50) packs onto CPU 3; W2 (U=0.40) exceeds CPU 3's utilization
+    // bound alongside W1, so highest-first packing spills W2 onto CPU 2.
+    const auto w2_heavy = workload("W2", "w2_task", 20000, 8000, 10000);
     auto& service = Phase0TestPeer::Service(server);
-    ASSERT_TRUE(Phase0TestPeer::Replace(service, {w1(), w2()}));
+    ASSERT_TRUE(Phase0TestPeer::Replace(service, {w1(), w2_heavy}));
     const auto table = Phase0TestPeer::Candidate(service);
     ASSERT_TRUE(Phase0TestPeer::Validate(service, table));
 

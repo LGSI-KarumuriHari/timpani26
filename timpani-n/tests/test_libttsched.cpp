@@ -124,6 +124,7 @@ ttsched_snapshot stable(uint32_t generation, int idx, uint32_t counter)
     ttsched_snapshot snap{};
     snap.valid = 1;
     snap.magic_ok = 1;
+    snap.version_ok = 1;
     snap.generation = generation;
     snap.idx = idx;
     snap.counter = counter;
@@ -140,6 +141,7 @@ TEST_F(TtschedShmTest, ResetGivesNotReadyEvenGenerationDistinctFromStale)
     EXPECT_EQ(raw_.magic, 0u);
     EXPECT_EQ(raw_.n_tasks, 0u);
     EXPECT_EQ(raw_.generation, 2u);
+    EXPECT_EQ(raw_.version, TIMPANI_TTSCHED_VERSION);
 
     const std::pair<uint32_t, uint32_t> cases[] = {
         {1, 2}, {5, 6}, {6, 8}, {0xFFFFFFFEu, 0}, {0xFFFFFFFFu, 0}};
@@ -170,8 +172,10 @@ TEST_F(TtschedShmTest, PublicationIsOddAndInvalidUntilItEnds)
 
     EXPECT_EQ(ttsched_shm_end_publish(shm(), publishing), 4u);
     EXPECT_EQ(raw_.magic, TIMPANI_TTSCHED_MAGIC);
+    EXPECT_EQ(raw_.version, TIMPANI_TTSCHED_VERSION);
     snap = read("self");
     EXPECT_TRUE(snap.valid);
+    EXPECT_TRUE(snap.version_ok);
     EXPECT_EQ(snap.generation, 4u);
     EXPECT_EQ(snap.idx, 0);
 }
@@ -248,12 +252,15 @@ TEST_F(TtschedShmTest, SnapshotNeedsMagicAndAnEvenGeneration)
     EXPECT_FALSE(read("self").valid);  // never published
 
     publish({"self"});
-    EXPECT_TRUE(read("self").valid);
+    ttsched_snapshot snap = read("self");
+    EXPECT_TRUE(snap.valid);
+    EXPECT_TRUE(snap.version_ok);
 
     raw_.generation = 3;  // magic still valid, but odd: being published
-    ttsched_snapshot snap = read("self");
+    snap = read("self");
     EXPECT_FALSE(snap.valid);
     EXPECT_TRUE(snap.magic_ok);
+    EXPECT_TRUE(snap.version_ok);
     EXPECT_EQ(snap.idx, -1);
 
     raw_.generation = 4;
@@ -261,6 +268,28 @@ TEST_F(TtschedShmTest, SnapshotNeedsMagicAndAnEvenGeneration)
     snap = read("self");
     EXPECT_FALSE(snap.valid);
     EXPECT_FALSE(snap.magic_ok);
+    EXPECT_TRUE(snap.version_ok);
+}
+
+// A daemon that predates the version field (or runs an older protocol)
+// leaves version 0 under a valid magic. The reader must reject the
+// snapshot and report the skew distinctly from a benign "not ready".
+TEST_F(TtschedShmTest, VersionSkewIsRejectedAndDistinguishableFromNotReady)
+{
+    publish({"self"});
+    __atomic_store_n(&raw_.version, 0u, __ATOMIC_SEQ_CST);  // old daemon
+
+    ttsched_snapshot snap = read("self");
+    EXPECT_FALSE(snap.valid);
+    EXPECT_TRUE(snap.magic_ok);    // the object looks ready...
+    EXPECT_FALSE(snap.version_ok); // ...but speaks a foreign protocol
+
+    // A fresh daemon (magic 0) is a benign not-ready, not a skew.
+    __atomic_store_n(&raw_.magic, 0u, __ATOMIC_SEQ_CST);
+    snap = read("self");
+    EXPECT_FALSE(snap.valid);
+    EXPECT_FALSE(snap.magic_ok);
+    EXPECT_FALSE(snap.version_ok);
 }
 
 TEST_F(TtschedShmTest, ReadValidationRejectsChangesDuringTheCopy)
@@ -268,20 +297,29 @@ TEST_F(TtschedShmTest, ReadValidationRejectsChangesDuringTheCopy)
     publish({"self"});
     uint32_t gen = 0;
     int magic_ok = 0;
-    ASSERT_TRUE(ttsched_shm_read_begin(shm(), &gen, &magic_ok));
+    int version_ok = 0;
+    ASSERT_TRUE(ttsched_shm_read_begin(shm(), &gen, &magic_ok, &version_ok));
     EXPECT_TRUE(magic_ok);
+    EXPECT_TRUE(version_ok);
     EXPECT_TRUE(ttsched_shm_read_validate(shm(), gen));
 
     publish({"other"});  // a whole publication in between
     EXPECT_FALSE(ttsched_shm_read_validate(shm(), gen));
 
-    ASSERT_TRUE(ttsched_shm_read_begin(shm(), &gen, nullptr));
+    ASSERT_TRUE(ttsched_shm_read_begin(shm(), &gen, nullptr, nullptr));
     const uint32_t publishing = ttsched_shm_begin_publish(shm());
     EXPECT_FALSE(ttsched_shm_read_validate(shm(), gen));
     ttsched_shm_end_publish(shm(), publishing);
 
-    ASSERT_TRUE(ttsched_shm_read_begin(shm(), &gen, nullptr));
+    ASSERT_TRUE(ttsched_shm_read_begin(shm(), &gen, nullptr, nullptr));
     __atomic_store_n(&raw_.magic, 0u, __ATOMIC_SEQ_CST);  // shutdown
+    EXPECT_FALSE(ttsched_shm_read_validate(shm(), gen));
+
+    // A version change during the copy is rejected like a magic change.
+    // Restore the magic so read_begin accepts the (now version-skewed) object.
+    __atomic_store_n(&raw_.magic, TIMPANI_TTSCHED_MAGIC, __ATOMIC_SEQ_CST);
+    ASSERT_TRUE(ttsched_shm_read_begin(shm(), &gen, nullptr, nullptr));
+    __atomic_store_n(&raw_.version, 0u, __ATOMIC_SEQ_CST);
     EXPECT_FALSE(ttsched_shm_read_validate(shm(), gen));
 }
 
@@ -584,7 +622,7 @@ TEST(TtschedShmConcurrency, ReadersNeverObserveMixedPublications)
         char names[kSlots][TTSCHED_NAME_LEN];
         while (!stop.load(std::memory_order_relaxed)) {
             uint32_t gen = 0;
-            if (ttsched_shm_read_begin(shm, &gen, nullptr)) {
+            if (ttsched_shm_read_begin(shm, &gen, nullptr, nullptr)) {
                 const uint32_t n = ttsched_shm_load_n_tasks(shm);
                 for (uint32_t i = 0; i < kSlots; ++i) {
                     ttsched_shm_load_name(shm, i, names[i]);

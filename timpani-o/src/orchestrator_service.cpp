@@ -163,8 +163,12 @@ void OrchestratorServiceImpl::handle_fault_info(const FaultInfo& fault, Connecte
     {
         std::lock_guard<std::mutex> lock(fault_queue_mutex_);
         if (fault_queue_.size() >= kMaxFaultQueue) {
+            const PendingFault dropped = std::move(fault_queue_.front());
             fault_queue_.pop_front();
-            TLOG_WARN("[Orchestrator] Fault queue full; dropping oldest event");
+            TLOG_ERROR("[Orchestrator] Fault queue full (", kMaxFaultQueue,
+                       "); dropping oldest event ", dropped.workload_id, "/",
+                       dropped.task_id, " (node=", dropped.node_id,
+                       "), which will not be forwarded to Pullpiri");
         }
         fault_queue_.push_back(PendingFault{std::move(workload_id),
                                              node.node_id,

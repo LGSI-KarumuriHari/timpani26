@@ -85,7 +85,11 @@ struct FaultEvent {
  *                       best-effort dispatches are unaffected.
  *   bank_active_refs  : per-bank callback reference count. Each banked
  *                       callback acquires and revalidates one reference
- *                       before its lookups and releases it on every return.
+ *                       before its lookups and releases it on every return
+ *                       when the load-time .rodata flag banking_enabled is
+ *                       set (Phase 0). In legacy single-bank mode
+ *                       (banking_enabled == 0) both acquire and release
+ *                       skip the reference count atomics entirely.
  *                       The old bank is cleaned only after its ref count
  *                       reaches 0 after the handover.
  *

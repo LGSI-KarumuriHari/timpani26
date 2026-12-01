@@ -102,6 +102,11 @@ public:
     // per-bank references); nullptr before load_programs(). Access the
     // fields with __atomic builtins.
     ::KernelControl* kernel_control();
+    // P0-T04: enable the 2-bank handover reference-counting path in the kernel
+    // before load_programs() attaches the BPF scheduler. When not called,
+    // banking_enabled stays 0 in .rodata so legacy single-bank callbacks skip
+    // both acquire and release bank ref-count atomics with no transition race.
+    void enable_banking();
     // P0-T04: tt_runnable_count_map[cpu]. Non-RT (map lookup syscall).
     bool tt_runnable_count(uint32_t cpu, uint64_t& count) const;
     bool reset_tt_hold_tracking();
@@ -128,6 +133,7 @@ private:
 
     int active_map_idx_;
     uint64_t isolated_cpu_mask_;
+    bool banking_enabled_;
     struct timpani_bpf* skel_;
 };
 

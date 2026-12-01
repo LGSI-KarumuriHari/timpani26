@@ -9,6 +9,7 @@
 #include <linux/futex.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -25,6 +26,26 @@ static __thread volatile struct timpani_ttsched_shm* g_shm = NULL;
 static __thread char g_name[TTSCHED_NAME_LEN]; /* PR_GET_NAME of this thread */
 static __thread int g_has_releases;
 static __thread struct timpani_tt_completion g_job;
+static int g_version_skew_reported;
+
+/* A valid magic with a foreign protocol version means the mapped object was
+ * written by an incompatible timpani-n. Unlike magic 0 (a benign daemon
+ * restart), this is a version skew: report it loudly once and keep failing. */
+static void report_version_skew(const volatile struct timpani_ttsched_shm* shm,
+                                const struct ttsched_snapshot* snap)
+{
+    if (snap->magic_ok && !snap->version_ok &&
+        __atomic_exchange_n(&g_version_skew_reported, 1, __ATOMIC_RELAXED) ==
+            0) {
+        fprintf(stderr,
+                "libttsched: /timpani_ttsched version skew: the daemon "
+                "published protocol version %u but this library expects "
+                "%u. The workload will not run until the daemon and the "
+                "library are upgraded together.\n",
+                (unsigned)__atomic_load_n(&shm->version, __ATOMIC_RELAXED),
+                (unsigned)TIMPANI_TTSCHED_VERSION);
+    }
+}
 
 _Static_assert(TIMPANI_TT_COMPLETE_OP == (FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG),
                "TT completion must use a private futex wake");
@@ -118,13 +139,18 @@ int ttsched_wait_next_period(void)
 
     if (g_shm) {
         ready = ttsched_shm_read(g_shm, g_name, &snap);
+        report_version_skew(g_shm, &snap);
         /* magic 0: timpani-n stopped, restarted or is publishing. Map the
-         * current object again so that a re-created SHM is picked up. */
+         * current object again so that a re-created SHM is picked up. A
+         * version skew keeps the mapping: re-mapping would only re-report. */
         if (!ready && !snap.magic_ok) unmap_shm();
     }
     if (!g_shm) {
         ttsched_init();
-        if (g_shm) ready = ttsched_shm_read(g_shm, g_name, &snap);
+        if (g_shm) {
+            ready = ttsched_shm_read(g_shm, g_name, &snap);
+            report_version_skew(g_shm, &snap);
+        }
     }
     if (!ready || snap.idx < 0) {
         /* Not published, being published, removed or cleared. */

@@ -6,7 +6,9 @@
 /*
  * Internal /timpani_ttsched publication protocol shared by the timpani-n
  * writer and libttsched (DDR-011 D-P0-05, LLD-011 L-P0-05). Not installed:
- * the layout and API in libttsched.h are unchanged.
+ * the public function API and existing field offsets/struct size in
+ * libttsched.h are preserved (only the reserved padding word is reused as
+ * protocol version).
  *
  * generation is even while a publication is stable and odd while one is
  * being written. A reader uses fields only when magic is valid and the same
@@ -33,6 +35,8 @@ static inline uint32_t ttsched_shm_reset(
 
     __atomic_store_n(&shm->magic, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&shm->n_tasks, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION,
+                     __ATOMIC_RELAXED);
     __atomic_store_n(&shm->generation, gen, __ATOMIC_RELEASE);
     return gen;
 }
@@ -45,6 +49,8 @@ static inline uint32_t ttsched_shm_begin_publish(
 
     gen += (gen & 1u) ? 2u : 1u;
     __atomic_store_n(&shm->magic, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION,
+                     __ATOMIC_RELAXED);
     __atomic_store_n(&shm->generation, gen, __ATOMIC_RELAXED);
     /* A reader that observes any later field store also observes @gen. */
     __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -102,6 +108,8 @@ static inline uint32_t ttsched_shm_end_publish(
 {
     uint32_t gen = publishing + 1u;
 
+    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION,
+                     __ATOMIC_RELAXED);
     __atomic_store_n(&shm->generation, gen, __ATOMIC_RELEASE);
     __atomic_store_n(&shm->magic, TIMPANI_TTSCHED_MAGIC, __ATOMIC_RELEASE);
     return gen;
@@ -109,16 +117,22 @@ static inline uint32_t ttsched_shm_end_publish(
 
 /* ---- Reader ---- */
 
-/* Starts a read. Returns 1 only for a valid magic and an even @gen. */
+/* Starts a read. Returns 1 only for a valid magic, a matching protocol
+ * version and an even @gen. @magic_ok and @version_ok (when non-NULL)
+ * report which check failed so the caller can distinguish a benign
+ * "not ready" (magic 0) from an incompatible daemon (version skew). */
 static inline int ttsched_shm_read_begin(
     const volatile struct timpani_ttsched_shm* shm, uint32_t* gen,
-    int* magic_ok)
+    int* magic_ok, int* version_ok)
 {
     uint32_t magic = __atomic_load_n(&shm->magic, __ATOMIC_ACQUIRE);
+    uint32_t version = __atomic_load_n(&shm->version, __ATOMIC_ACQUIRE);
 
     *gen = __atomic_load_n(&shm->generation, __ATOMIC_ACQUIRE);
     if (magic_ok) *magic_ok = magic == TIMPANI_TTSCHED_MAGIC;
-    return magic == TIMPANI_TTSCHED_MAGIC && (*gen & 1u) == 0;
+    if (version_ok) *version_ok = version == TIMPANI_TTSCHED_VERSION;
+    return magic == TIMPANI_TTSCHED_MAGIC &&
+           version == TIMPANI_TTSCHED_VERSION && (*gen & 1u) == 0;
 }
 
 /* Returns 1 if fields copied since ttsched_shm_read_begin() are consistent. */
@@ -128,7 +142,9 @@ static inline int ttsched_shm_read_validate(
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     return __atomic_load_n(&shm->generation, __ATOMIC_RELAXED) == gen &&
            __atomic_load_n(&shm->magic, __ATOMIC_RELAXED) ==
-               TIMPANI_TTSCHED_MAGIC;
+               TIMPANI_TTSCHED_MAGIC &&
+           __atomic_load_n(&shm->version, __ATOMIC_RELAXED) ==
+               TIMPANI_TTSCHED_VERSION;
 }
 
 static inline uint32_t ttsched_shm_load_n_tasks(
@@ -159,6 +175,7 @@ static inline uint32_t ttsched_shm_load_counter(
 struct ttsched_snapshot {
     int valid;           /* a stable publication was observed */
     int magic_ok;        /* magic was valid when the read started */
+    int version_ok;      /* protocol version matched when the read started */
     uint32_t generation; /* even generation of a valid snapshot */
     int idx;             /* own slot, or -1 when not published */
     uint32_t counter;    /* own slot counter when idx >= 0 */
@@ -175,10 +192,14 @@ static inline int ttsched_shm_read(
     int idx = -1;
 
     snap->valid = 0;
+    snap->magic_ok = 0;
+    snap->version_ok = 0;
     snap->generation = 0;
     snap->idx = -1;
     snap->counter = 0;
-    if (!ttsched_shm_read_begin(shm, &gen, &snap->magic_ok)) return 0;
+    if (!ttsched_shm_read_begin(shm, &gen, &snap->magic_ok,
+                                &snap->version_ok))
+        return 0;
 
     n = ttsched_shm_load_n_tasks(shm);
     for (i = 0; i < n && idx < 0 && name && name[0] != '\0'; ++i) {

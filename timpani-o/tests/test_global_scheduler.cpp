@@ -802,7 +802,9 @@ TEST_F(GlobalSchedulerTest, PreservesPinnedTtWorkloadCpuWhenAssigningNewWork)
         MakeTtTask("retained", "retained_task", 10000, 1000, 2000),
         MakeTtTask("new_work", "new_task", 5000, 1000, 2000),
     };
-    tasks[0].assigned_cpu = 3;
+    // Pin retained to CPU 2 (not the highest-first default CPU 3) so the test
+    // fails if the pinned-assignment step is bypassed.
+    tasks[0].assigned_cpu = 2;
 
     auto result = scheduler_->generate_schedule("node1", tasks);
     ASSERT_TRUE(IsSuccess(result));
@@ -816,9 +818,8 @@ TEST_F(GlobalSchedulerTest, PreservesPinnedTtWorkloadCpuWhenAssigningNewWork)
                 cpus[slot.workload_id()].insert(partition.cpuset().cpus(0));
         }
     }
-    EXPECT_EQ(cpus["retained"], (std::set<uint32_t>{3}));
-    // Under highest-first packing, new_work (U=0.20) fits on CPU 3 alongside
-    // retained (U=0.10): combined 0.30 <= 0.78, periods harmonic.
+    EXPECT_EQ(cpus["retained"], (std::set<uint32_t>{2}));
+    // Under highest-first packing, unpinned new_work selects CPU 3 first.
     EXPECT_EQ(cpus["new_work"], (std::set<uint32_t>{3}));
 }
 
