@@ -342,6 +342,19 @@ TEST(CbsChargeTest, ExhaustionAloneDoesNotStartThrottleEpisode)
     EXPECT_EQ(server.throttle_episodes, 0u);
 }
 
+TEST(CbsChargeTest, ClockBeforeExecStartChargesNothing)
+{
+    CbsState server = make_server();
+    server.remaining_us = BUDGET_US;
+    server.exec_start_ns = at(5);
+
+    const __u32 charged_us = cbs_charge(&server, at(4));
+
+    EXPECT_EQ(charged_us, 0u);
+    EXPECT_EQ(server.remaining_us, BUDGET_US);
+    EXPECT_EQ(server.exec_start_ns, 0u);
+}
+
 // ---- Replenishment window (FR-B-014, FR-B-017, DDR-008 D-04) --------------
 
 TEST(CbsWindowTest, FirstActivationOpensWindow)
@@ -353,6 +366,22 @@ TEST(CbsWindowTest, FirstActivationOpensWindow)
     EXPECT_EQ(refilled, 1);
     EXPECT_EQ(server.remaining_us, BUDGET_US);
     EXPECT_EQ(server.replenish_at_ns, at(16) + PERIOD_NS);
+}
+
+// A throttled task that slept in the throttled queue and wakes after its
+// window end is refilled at activation and is no longer throttled.
+TEST(CbsWindowTest, ActivationRefillClearsThrottled)
+{
+    CbsState server = make_server();
+    server.remaining_us = 0;
+    server.throttled = 1;
+    server.replenish_at_ns = at(10);
+
+    const int refilled = cbs_on_activation(&server, at(10));
+
+    EXPECT_EQ(refilled, 1);
+    EXPECT_EQ(server.remaining_us, BUDGET_US);
+    EXPECT_EQ(server.throttled, 0u);
 }
 
 // D-04 counter-example against grid-aligned refill: activations at 16 ms and

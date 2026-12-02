@@ -69,6 +69,7 @@ static __always_inline int cbs_on_activation(struct CbsState* c, __u64 t_act)
 
     c->remaining_us = c->budget_us;
     c->exec_frac_ns = 0;
+    c->throttled = 0;
     c->replenish_at_ns = t_act + (__u64)c->period_us * CBS_NS_PER_US;
     return 1;
 }
@@ -107,6 +108,10 @@ static __always_inline __u32 cbs_charge(struct CbsState* c, __u64 now)
 
     if (c->exec_start_ns == 0)
         return 0;
+    if (now <= c->exec_start_ns) {
+        c->exec_start_ns = 0;
+        return 0;
+    }
 
     total_ns = (now - c->exec_start_ns) + c->exec_frac_ns;
     used_us = total_ns / CBS_NS_PER_US;
