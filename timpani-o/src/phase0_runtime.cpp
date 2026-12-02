@@ -515,19 +515,42 @@ bool SchedInfoServiceImpl::PreparePhase0Candidate(
     return true;
 }
 
+std::chrono::milliseconds SchedInfoServiceImpl::EffectiveRecoveryStopAckTimeout(
+    const Phase0State& state, uint32_t hyperperiod_us)
+{
+    if (state.recovery_stop_ack_timeout_overridden) {
+        return state.recovery_stop_ack_timeout;
+    }
+    // Worst-case legitimate node handover time:
+    //   500 ms push cadence + 8 handover boundaries * H + 1000 ms completion
+    //   timeout + 500 ms old-bank cleanup/margin.
+    constexpr uint64_t kPushCadenceMs = 500;
+    constexpr uint64_t kMaxHandoverBoundaries = 8;
+    constexpr uint64_t kCompletionTimeoutMs = 1000;
+    constexpr uint64_t kCleanupMarginMs = 500;
+    constexpr uint64_t kMaxRecoveryStopTimeoutMs = 60000;
+
+    const uint64_t hp_ms =
+        (static_cast<uint64_t>(hyperperiod_us) + 999ULL) / 1000ULL;
+    const uint64_t base_ms =
+        state.recovery_stop_ack_timeout.count() > 0
+            ? static_cast<uint64_t>(state.recovery_stop_ack_timeout.count())
+            : 5000ULL;
+    const uint64_t derived_ms = kPushCadenceMs +
+                                kMaxHandoverBoundaries * hp_ms +
+                                kCompletionTimeoutMs + kCleanupMarginMs;
+    const uint64_t bounded_ms =
+        std::min(std::max(base_ms, derived_ms), kMaxRecoveryStopTimeoutMs);
+    return std::chrono::milliseconds(bounded_ms);
+}
+
 bool SchedInfoServiceImpl::SubmitPhase0Update(
     Phase0Operation operation, const std::vector<SchedInfo>& inputs,
     const std::vector<std::string>& removals,
     std::shared_ptr<OAttemptCompletion> completion)
 {
     auto& state = *phase0_;
-    std::unique_lock<std::mutex> lock(state.mutex, std::try_to_lock);
-    if (!lock.owns_lock()) {
-        TLOG_WARN("[RTU-P0] node_id=", state.node_id,
-                  " op=", Phase0OperationName(operation),
-                  " result=rejected reason=busy");
-        return false;
-    }
+    std::lock_guard<std::mutex> lock(state.mutex);
     std::string error;
     OAttempt candidate;
     bool prepared = false;
@@ -612,12 +635,9 @@ bool SchedInfoServiceImpl::RemovePhase0Workload(const std::string& workload_id,
 {
     auto& state = *phase0_;
     std::string actual_id;
+    uint32_t confirmed_hyperperiod_us = 0;
     {
-        std::unique_lock<std::mutex> lock(state.mutex, std::try_to_lock);
-        if (!lock.owns_lock()) {
-            TLOG_WARN("[RTU-P0] op=REMOVE result=rejected reason=busy");
-            return false;
-        }
+        std::lock_guard<std::mutex> lock(state.mutex);
         uint64_t hash = 0;
         const bool hex = workload_id.rfind("0x", 0) == 0;
         const char* end = workload_id.data() + workload_id.size();
@@ -633,9 +653,10 @@ bool SchedInfoServiceImpl::RemovePhase0Workload(const std::string& workload_id,
                 }
             }
         };
-        if (state.confirmed) resolve(state.confirmed->workloads);
-        if (actual_id.empty() && state.attempt)
-            resolve(state.attempt->candidate.workloads);
+        if (state.confirmed) {
+            confirmed_hyperperiod_us = state.confirmed->table.hyperperiod_us();
+            resolve(state.confirmed->workloads);
+        }
     }
     if (actual_id.empty()) {
         TLOG_WARN("[RTU-P0] unknown workload for removal: ", workload_id);
@@ -650,8 +671,10 @@ bool SchedInfoServiceImpl::RemovePhase0Workload(const std::string& workload_id,
     }
     if (trigger_push) return true;
     std::unique_lock<std::mutex> lock(state.mutex);
-    const bool settled = state.settled.wait_for(
-        lock, state.recovery_stop_ack_timeout, [&state, &completion] {
+    const auto ack_timeout =
+        EffectiveRecoveryStopAckTimeout(state, confirmed_hyperperiod_us);
+    const bool settled =
+        state.settled.wait_for(lock, ack_timeout, [&state, &completion] {
             return state.stopped || completion->completed;
         });
     if (!settled) {

@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 #include "bpf_loader.h"
-#include "phase0_prepare.h"
+
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
 #include <dirent.h>
+#include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
 #include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -13,12 +20,85 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <bpf/bpf.h>
-#include <bpf/libbpf.h>
 
+#include "phase0_prepare.h"
 #include "timpani.skel.h"
 
+#ifndef SCHED_EXT
+#define SCHED_EXT 7
+#endif
+
 namespace {
+
+struct StageSchedAttr {
+    uint32_t size;
+    uint32_t sched_policy;
+    uint64_t sched_flags;
+    int32_t sched_nice;
+    uint32_t sched_priority;
+    uint64_t sched_runtime;
+    uint64_t sched_deadline;
+    uint64_t sched_period;
+};
+
+struct SavedSchedPolicy {
+    pid_t pid;
+    int policy;
+    struct sched_param param;
+};
+
+static void restore_sched_policies(const std::vector<SavedSchedPolicy>& saved)
+{
+    for (auto it = saved.rbegin(); it != saved.rend(); ++it) {
+        sched_setscheduler(it->pid, it->policy, &it->param);
+    }
+}
+
+static bool ensure_tasks_sched_ext(
+    const std::map<uint64_t, timpani::node::phase0::TaskRecord>& tasks,
+    std::vector<SavedSchedPolicy>& switched)
+{
+    for (const auto& [task_hash, task] : tasks) {
+        (void)task_hash;
+        if (task.pid <= 0) {
+            restore_sched_policies(switched);
+            switched.clear();
+            return false;
+        }
+        const pid_t pid = static_cast<pid_t>(task.pid);
+        const int policy = sched_getscheduler(pid);
+        if (policy < 0) {
+            std::cerr << "[BpfLoader] sched_getscheduler failed for pid=" << pid
+                      << ": " << std::strerror(errno) << std::endl;
+            restore_sched_policies(switched);
+            switched.clear();
+            return false;
+        }
+        if (policy == SCHED_EXT) continue;
+
+        struct sched_param prev_param = {};
+        if (sched_getparam(pid, &prev_param) != 0) {
+            std::cerr << "[BpfLoader] sched_getparam failed for pid=" << pid
+                      << ": " << std::strerror(errno) << std::endl;
+            restore_sched_policies(switched);
+            switched.clear();
+            return false;
+        }
+
+        StageSchedAttr attr = {};
+        attr.size = sizeof(attr);
+        attr.sched_policy = SCHED_EXT;
+        if (syscall(SYS_sched_setattr, pid, &attr, 0) < 0) {
+            std::cerr << "[BpfLoader] sched_setattr(SCHED_EXT) failed for pid="
+                      << pid << ": " << std::strerror(errno) << std::endl;
+            restore_sched_policies(switched);
+            switched.clear();
+            return false;
+        }
+        switched.push_back(SavedSchedPolicy{pid, policy, prev_param});
+    }
+    return true;
+}
 
 /**
  * parse_cpu_range_to_mask() - Convert a cpuset range string (e.g. "2-3,5") to
@@ -355,7 +435,6 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
             __ATOMIC_ACQUIRE) != 0) {
         return false;
     }
-    if (!clear_bank(shadow)) return false;
 
     int tt_fd = bpf_map__fd(shadow == 0 ? skel_->maps.tt_table_map_0
                                         : skel_->maps.tt_table_map_1);
@@ -364,13 +443,52 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
     int cbs_fd = bpf_map__fd(shadow == 0 ? skel_->maps.cbs_map_0
                                           : skel_->maps.cbs_map_1);
     if (tt_fd < 0 || meta_fd < 0 || cbs_fd < 0) {
-        clear_bank(shadow);
         return false;
     }
 
-    // TT slots: staged inactive (tt_runnable = 0, activation_ns = 0) so the
-    // bank is inert until select_staged_bank() switches the active index.
+    // With SCX_OPS_SWITCH_PARTIAL, a task not on SCHED_EXT is invisible to
+    // scx_timpani. Ensure every prepared PID/TID is on SCHED_EXT on this
+    // non-RT path, and roll back newly switched tasks on any failure so a
+    // rejected attempt leaves no partial policy change (REQ-RTU-P0-F-006).
+    std::vector<SavedSchedPolicy> switched_policies;
+    if (!prepared.tasks.empty() &&
+        !ensure_tasks_sched_ext(prepared.tasks, switched_policies)) {
+        return false;
+    }
+
+    struct StageContext {
+        BpfLoader* self;
+        int shadow;
+        int tt_fd;
+        int meta_fd;
+        const std::vector<phase0::PreparedSlot>* slots;
+        std::vector<std::pair<uint64_t, const phase0::TaskRecord*>> tasks;
+        std::map<uint64_t, const phase0::PreparedSlot*> slot_by_task;
+    };
+
+    StageContext ctx;
+    ctx.self = this;
+    ctx.shadow = shadow;
+    ctx.tt_fd = tt_fd;
+    ctx.meta_fd = meta_fd;
+    ctx.slots = &prepared.slots;
     for (const auto& slot : prepared.slots) {
+        ctx.slot_by_task.emplace(slot.task_id_hash, &slot);
+    }
+    ctx.tasks.reserve(prepared.tasks.size());
+    for (const auto& [task_hash, task] : prepared.tasks) {
+        ctx.tasks.emplace_back(task_hash, &task);
+    }
+
+    BankWriter writer = {};
+    writer.ctx = &ctx;
+    writer.clear = [](void* raw) -> int {
+        auto* c = static_cast<StageContext*>(raw);
+        return c->self->clear_bank(c->shadow) ? 0 : -1;
+    };
+    writer.write_tt = [](void* raw, int i) -> int {
+        auto* c = static_cast<StageContext*>(raw);
+        const auto& slot = (*c->slots)[static_cast<size_t>(i)];
         TtSlotKey key = {.cpu = slot.cpu, .slot_idx = slot.slot_idx};
         TtSlotBpf bpf_slot = {};
         bpf_slot.workload_id_hash = slot.workload_id_hash;
@@ -379,46 +497,40 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
         bpf_slot.duration_us = slot.duration_us;
         bpf_slot.deadline_us = slot.deadline_us;
         bpf_slot.cpu = slot.cpu;
-        if (bpf_map_update_elem(tt_fd, &key, &bpf_slot, BPF_ANY) != 0) {
-            clear_bank(shadow);  // discard partial candidate, no residual
-            return false;
-        }
-    }
-
-    // TaskMeta: one entry per prepared task, keyed by PID. Staged inactive
-    // (tt_runnable = 0, activation_ns = 0) so the bank is inert until
-    // select_staged_bank() switches the active index.
-    std::map<uint64_t, const phase0::PreparedSlot*> slot_by_task;
-    for (const auto& slot : prepared.slots) {
-        slot_by_task.emplace(slot.task_id_hash, &slot);
-    }
-    for (const auto& [task_hash, task] : prepared.tasks) {
-        if (task.pid < 0) {
-            clear_bank(shadow);
-            return false;
-        }
+        return bpf_map_update_elem(c->tt_fd, &key, &bpf_slot, BPF_ANY) == 0
+                   ? 0
+                   : -1;
+    };
+    writer.write_meta = [](void* raw, int i) -> int {
+        auto* c = static_cast<StageContext*>(raw);
+        const auto& [task_hash, task_ptr] = c->tasks[static_cast<size_t>(i)];
+        if (!task_ptr || task_ptr->pid <= 0) return -1;
         TaskMeta meta = {};
-        meta.workload_id_hash = task.workload_id_hash;
+        meta.workload_id_hash = task_ptr->workload_id_hash;
         meta.task_id_hash = task_hash;
-        meta.assigned_cpu = task.assigned_cpu;
+        meta.assigned_cpu = task_ptr->assigned_cpu;
         meta.scheduling_type = SCHED_TYPE_TT;
         meta.tt_runnable = 0;
         meta.activation_ns = 0;
-        auto it = slot_by_task.find(task_hash);
-        if (it != slot_by_task.end()) {
+        auto it = c->slot_by_task.find(task_hash);
+        if (it != c->slot_by_task.end()) {
             meta.slot_duration_us = it->second->duration_us;
             meta.layer = static_cast<uint8_t>(it->second->layer_index);
         }
-        uint32_t pid = static_cast<uint32_t>(task.pid);
-        if (bpf_map_update_elem(meta_fd, &pid, &meta, BPF_ANY) != 0) {
-            clear_bank(shadow);
-            return false;
-        }
-    }
+        uint32_t pid = static_cast<uint32_t>(task_ptr->pid);
+        return bpf_map_update_elem(c->meta_fd, &pid, &meta, BPF_ANY) == 0 ? 0
+                                                                          : -1;
+    };
+    writer.write_cbs = [](void*, int) -> int { return 0; };
 
     // CBS states: Phase 0 candidates never contain CBS entries (rejected at
-    // the P0-T02 pre-check), so the shadow bank's CBS map is cleared and
-    // left empty. CBS staging is deferred to a later phase.
+    // the P0-T02 pre-check), so n_cbs=0 leaves the cleared shadow CBS map
+    // empty. CBS staging is deferred to a later phase.
+    if (!stage_bank(writer, static_cast<int>(prepared.slots.size()),
+                    static_cast<int>(ctx.tasks.size()), 0)) {
+        restore_sched_policies(switched_policies);
+        return false;
+    }
 
     return true;
 }

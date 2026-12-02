@@ -141,7 +141,6 @@ bool select_boundary(uint64_t epoch_ns, uint64_t hyperperiod_ns,
 bool next_stable_generation(uint32_t generation, uint32_t& next);
 bool parse_cpu_list(const std::string& text, uint64_t& mask);
 
-uint64_t detect_isolated_cpu_mask();
 std::map<std::string, std::vector<int32_t>> scan_proc_pids(
     const std::set<std::string>& names);
 bool read_shm_generation(uint32_t& generation);

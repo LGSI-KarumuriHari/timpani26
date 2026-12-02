@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <sched.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -104,26 +105,22 @@ static int wait_counter(const volatile uint32_t* word, uint32_t expected,
     return errno == EAGAIN || errno == EINTR || errno == ETIMEDOUT ? 0 : -1;
 }
 
-static int load_release_deadline(const struct ttsched_snapshot* snap,
-                                 uint64_t* deadline)
+static enum ttsched_release_status load_release_deadline(
+    struct ttsched_snapshot* snap, uint64_t* deadline)
 {
-    const volatile struct timpani_tt_release* release;
-    uint32_t before;
-    uint32_t counter;
-    uint32_t after;
+    int attempt;
+    enum ttsched_release_status status = TTSCHED_RELEASE_STALE;
 
-    if (!g_has_releases || !snap->valid || snap->idx < 0 ||
-        snap->idx >= (int)TIMPANI_MAX_TASKS)
-        return 0;
-
-    release = &g_shm->releases[snap->idx];
-    before = __atomic_load_n(&release->version, __ATOMIC_SEQ_CST);
-    counter = __atomic_load_n(&release->counter, __ATOMIC_SEQ_CST);
-    *deadline = __atomic_load_n(&release->deadline_ns, __ATOMIC_SEQ_CST);
-    after = __atomic_load_n(&release->version, __ATOMIC_SEQ_CST);
-
-    return !(before & 1u) && before == after && counter == snap->counter &&
-           ttsched_shm_read_validate(g_shm, snap->generation);
+    if (!g_has_releases) return TTSCHED_RELEASE_STALE;
+    for (attempt = 0; attempt < 1000; ++attempt) {
+        status = ttsched_shm_read_release(g_shm, snap, deadline);
+        if (status != TTSCHED_RELEASE_RETRY) return status;
+        if (attempt < 8)
+            sched_yield();
+        else
+            usleep(1);
+    }
+    return status;
 }
 
 int ttsched_wait_next_period(void)
@@ -166,10 +163,17 @@ int ttsched_wait_next_period(void)
             ttsched_shm_wait(g_shm, g_name, &snap, wait_counter, NULL);
         if (wake == TTSCHED_WAKE_JOB) {
             uint64_t deadline = 0;
+            enum ttsched_release_status status;
             if (!g_has_releases) return 0;
-            if (load_release_deadline(&snap, &deadline)) {
+            status = load_release_deadline(&snap, &deadline);
+            if (status == TTSCHED_RELEASE_READY) {
                 g_job.deadline_ns = deadline;
                 return 0;
+            }
+            if (status == TTSCHED_RELEASE_RETRY) {
+                /* Writer stayed mid-update past the retry budget; fail this
+                 * wait without consuming the pending release counter. */
+                return -1;
             }
             /* Counter-only wake-ups from a table publication are not jobs. */
             if (!ttsched_shm_read(g_shm, g_name, &snap) || snap.idx < 0) {

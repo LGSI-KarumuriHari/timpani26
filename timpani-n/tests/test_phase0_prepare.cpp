@@ -5,11 +5,17 @@
 // and NPrepared assembly.
 
 #include <gtest/gtest.h>
+#include <pthread.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -1076,6 +1082,76 @@ TEST(Phase0Helpers, ParseCpuList)
     EXPECT_FALSE(p0::parse_cpu_list("1-", mask));
     EXPECT_FALSE(p0::parse_cpu_list("-1", mask));
     EXPECT_EQ(mask, 9u);
+}
+
+TEST(Phase0Helpers, ScanProcPidsResolvesWorkerThreadTidAndPreservesMainThread)
+{
+    const std::string worker_name = "p0_wrk_tid";
+    std::mutex mu;
+    std::condition_variable cv;
+    bool ready = false;
+    bool stop = false;
+    int32_t worker_tid = -1;
+
+    std::thread worker([&] {
+        pthread_setname_np(pthread_self(), worker_name.c_str());
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            worker_tid = static_cast<int32_t>(syscall(SYS_gettid));
+            ready = true;
+        }
+        cv.notify_all();
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait(lk, [&] { return stop; });
+    });
+
+    // Unnamed helper thread inherits the process comm; main-thread lookup must
+    // still resolve to a single main PID instead of reporting multiple PIDs.
+    bool helper_ready = false;
+    std::thread helper([&] {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            helper_ready = true;
+        }
+        cv.notify_all();
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait(lk, [&] { return stop; });
+    });
+
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        cv.wait(lk, [&] { return ready && helper_ready; });
+    }
+
+    const auto resolved = p0::scan_proc_pids({worker_name});
+    auto it = resolved.find(worker_name);
+    ASSERT_NE(it, resolved.end());
+    ASSERT_EQ(it->second.size(), 1u);
+    EXPECT_EQ(it->second.front(), worker_tid);
+    EXPECT_NE(worker_tid, static_cast<int32_t>(getpid()));
+
+    // Verify the current process main thread resolves to a single PID even
+    // while an unnamed helper thread inherits the process comm.
+    char self_comm[16] = {};
+    ASSERT_EQ(pthread_getname_np(pthread_self(), self_comm, sizeof(self_comm)),
+              0);
+    const std::string main_name(self_comm);
+    const auto main_resolved = p0::scan_proc_pids({main_name});
+    auto mit = main_resolved.find(main_name);
+    ASSERT_NE(mit, main_resolved.end());
+    EXPECT_NE(std::find(mit->second.begin(), mit->second.end(),
+                        static_cast<int32_t>(getpid())),
+              mit->second.end());
+    EXPECT_EQ(std::find(mit->second.begin(), mit->second.end(), worker_tid),
+              mit->second.end());
+
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        stop = true;
+    }
+    cv.notify_all();
+    worker.join();
+    helper.join();
 }
 
 // ---------------------------------------------------------------------------

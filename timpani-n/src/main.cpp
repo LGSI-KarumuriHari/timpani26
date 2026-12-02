@@ -462,10 +462,10 @@ int main(int argc, char** argv)
         std::string phase0_node_id;
         uint64_t phase0_isolated_mask = 0;
         if (phase0_enabled) {
-            // Validate against the exact node_id reported to Timpani-O.
+            // Validate against the exact node_id reported to Timpani-O and the
+            // isolated CPU mask already injected into BPF .rodata.
             phase0_node_id = resolve_node_id(runtime_options);
-            phase0_isolated_mask =
-                timpani::node::phase0::detect_isolated_cpu_mask();
+            phase0_isolated_mask = bpf_loader.isolated_cpu_mask();
             std::cout << "[main] Phase 0 isolated CPU mask: 0x" << std::hex
                       << phase0_isolated_mask << std::dec << std::endl;
         }

@@ -113,32 +113,6 @@ std::string read_first_line(const std::string& path)
     return {};
 }
 
-uint64_t parse_or_zero(const std::string& text)
-{
-    uint64_t mask = 0;
-    return parse_cpu_list(text, mask) ? mask : 0;
-}
-
-// Mirrors BpfLoader's Stage-2 fallback over cgroup v2 partitions.
-uint64_t scan_isolated_partitions(const std::string& base)
-{
-    uint64_t mask = 0;
-    DIR* dir = opendir(base.c_str());
-    if (!dir) return 0;
-    while (struct dirent* entry = readdir(dir)) {
-        if (entry->d_name[0] == '.' || entry->d_type != DT_DIR) continue;
-        const std::string sub = base + "/" + entry->d_name;
-        if (read_first_line(sub + "/cpuset.cpus.partition") == "isolated") {
-            std::string cpus = read_first_line(sub + "/cpuset.cpus.effective");
-            if (cpus.empty()) cpus = read_first_line(sub + "/cpuset.cpus");
-            mask |= parse_or_zero(cpus);
-        }
-        mask |= scan_isolated_partitions(sub);
-    }
-    closedir(dir);
-    return mask;
-}
-
 bool is_number(const char* text)
 {
     if (*text == '\0') return false;
@@ -230,33 +204,69 @@ bool parse_cpu_list(const std::string& text, uint64_t& mask)
     return true;
 }
 
-uint64_t detect_isolated_cpu_mask()
-{
-    const uint64_t mask =
-        parse_or_zero(read_first_line("/sys/fs/cgroup/cpuset.cpus.isolated"));
-    return mask != 0 ? mask : scan_isolated_partitions("/sys/fs/cgroup");
-}
-
 std::map<std::string, std::vector<int32_t>> scan_proc_pids(
     const std::set<std::string>& names)
 {
-    std::map<std::string, std::vector<int32_t>> found;
+    // 2-tier lookup matching legacy find_task_by_comm (DDR-005): prefer live
+    // main threads (/proc/<pid>/comm) so unnamed helper threads inheriting the
+    // process comm do not cause false multi-PID ambiguity; fall back to named
+    // worker threads (/proc/<pid>/task/<tid>/comm, tid != pid) when no main
+    // thread carries the requested task name.
+    std::map<std::string, std::vector<int32_t>> main_found;
+    std::map<std::string, std::vector<int32_t>> thread_found;
     DIR* proc = opendir("/proc");
-    if (!proc) return found;
+    if (!proc) return main_found;
     while (struct dirent* entry = readdir(proc)) {
         if (entry->d_type != DT_DIR || !is_number(entry->d_name)) continue;
+        uint64_t pid = 0;
+        if (!parse_uint(entry->d_name, pid) || pid == 0) continue;
+
         const std::string dir = std::string("/proc/") + entry->d_name;
         std::ifstream comm_file(dir + "/comm");
         std::string comm;
-        if (!comm_file.is_open() || !std::getline(comm_file, comm)) continue;
-        if (names.count(comm) == 0 || !is_live(dir)) continue;
-        uint64_t pid = 0;
-        if (parse_uint(entry->d_name, pid) && pid > 0) {
-            found[comm].push_back(static_cast<int32_t>(pid));
+        if (comm_file.is_open() && std::getline(comm_file, comm) &&
+            names.count(comm) != 0 && is_live(dir)) {
+            main_found[comm].push_back(static_cast<int32_t>(pid));
         }
+
+        const std::string task_root = dir + "/task";
+        DIR* tasks = opendir(task_root.c_str());
+        if (!tasks) continue;
+        while (struct dirent* tent = readdir(tasks)) {
+            if (!is_number(tent->d_name)) continue;
+            uint64_t tid = 0;
+            if (!parse_uint(tent->d_name, tid) || tid == 0 || tid == pid)
+                continue;
+            const std::string tdir = task_root + "/" + tent->d_name;
+            std::ifstream tcomm_file(tdir + "/comm");
+            std::string tcomm;
+            if (tcomm_file.is_open() && std::getline(tcomm_file, tcomm) &&
+                names.count(tcomm) != 0 && is_live(tdir)) {
+                thread_found[tcomm].push_back(static_cast<int32_t>(tid));
+            }
+        }
+        closedir(tasks);
     }
     closedir(proc);
-    for (auto& item : found) std::sort(item.second.begin(), item.second.end());
+
+    std::map<std::string, std::vector<int32_t>> found;
+    for (const auto& name : names) {
+        auto mit = main_found.find(name);
+        std::vector<int32_t>* chosen = nullptr;
+        if (mit != main_found.end() && !mit->second.empty()) {
+            chosen = &mit->second;
+        } else {
+            auto tit = thread_found.find(name);
+            if (tit != thread_found.end() && !tit->second.empty()) {
+                chosen = &tit->second;
+            }
+        }
+        if (!chosen) continue;
+        std::sort(chosen->begin(), chosen->end());
+        chosen->erase(std::unique(chosen->begin(), chosen->end()),
+                      chosen->end());
+        found.emplace(name, std::move(*chosen));
+    }
     return found;
 }
 

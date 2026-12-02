@@ -107,6 +107,8 @@ public:
     // per-bank references); nullptr before load_programs(). Access the
     // fields with __atomic builtins.
     ::KernelControl* kernel_control();
+    // Isolated CPU bitmask injected into BPF .rodata during load_programs().
+    uint64_t isolated_cpu_mask() const { return isolated_cpu_mask_; }
     // P0-T04: enable the 2-bank handover reference-counting path in the kernel
     // before load_programs() attaches the BPF scheduler. When not called,
     // banking_enabled stays 0 in .rodata so legacy single-bank callbacks skip

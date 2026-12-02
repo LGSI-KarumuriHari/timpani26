@@ -236,6 +236,50 @@ static inline enum ttsched_wake ttsched_classify_wake(
                                            : TTSCHED_WAKE_REWAIT;
 }
 
+enum ttsched_release_status {
+    TTSCHED_RELEASE_READY, /* matching or newer release record is ready */
+    TTSCHED_RELEASE_RETRY, /* seq-lock writer in progress; retry without
+                            * advancing @snap->counter */
+    TTSCHED_RELEASE_STALE, /* publication changed or counter-only wake */
+};
+
+/*
+ * Reads the release record paired with a TTSCHED_WAKE_JOB snapshot.
+ * If a newer release superseded @snap->counter after an overrun while the
+ * publication generation remained unchanged, @snap->counter is advanced to
+ * that release so the pending job runs immediately instead of being skipped.
+ */
+static inline enum ttsched_release_status ttsched_shm_read_release(
+    const volatile struct timpani_ttsched_shm* shm,
+    struct ttsched_snapshot* snap, uint64_t* deadline)
+{
+    const volatile struct timpani_tt_release* release;
+    uint32_t before;
+    uint32_t counter;
+    uint32_t after;
+    uint64_t dl;
+
+    if (!snap->valid || snap->idx < 0 || snap->idx >= (int)TIMPANI_MAX_TASKS)
+        return TTSCHED_RELEASE_STALE;
+
+    release = &shm->releases[snap->idx];
+    before = __atomic_load_n(&release->version, __ATOMIC_SEQ_CST);
+    counter = __atomic_load_n(&release->counter, __ATOMIC_SEQ_CST);
+    dl = __atomic_load_n(&release->deadline_ns, __ATOMIC_SEQ_CST);
+    after = __atomic_load_n(&release->version, __ATOMIC_SEQ_CST);
+
+    if (!ttsched_shm_read_validate(shm, snap->generation))
+        return TTSCHED_RELEASE_STALE;
+    if ((before & 1u) != 0u || before != after) return TTSCHED_RELEASE_RETRY;
+    if (before == 0u) return TTSCHED_RELEASE_STALE;
+    if ((uint32_t)(counter - snap->counter) >= 0x80000000u)
+        return TTSCHED_RELEASE_STALE;
+
+    snap->counter = counter;
+    if (deadline) *deadline = dl;
+    return TTSCHED_RELEASE_READY;
+}
+
 /*
  * Blocks while *word == expected until a wake or a signal. Returns 0 when
  * the caller should re-check the publication, or -1 if waiting failed.

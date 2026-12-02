@@ -99,10 +99,13 @@ class SchedInfoServiceImpl final : public SchedInfoService::Service
         bool stopped = false;
         // SRS-011 REQ-RTU-F-032 default ACK wait; bounds recovery STOP reply.
         std::chrono::milliseconds recovery_stop_ack_timeout{5000};
+        bool recovery_stop_ack_timeout_overridden = false;
         // Notified when an attempt settles (ACK or abort); recovery STOP waits
         // on it.
         std::condition_variable settled;
     };
+    static std::chrono::milliseconds EffectiveRecoveryStopAckTimeout(
+        const Phase0State& state, uint32_t hyperperiod_us);
     std::shared_ptr<Phase0State> phase0_;
 
     bool SubmitPhase0Update(

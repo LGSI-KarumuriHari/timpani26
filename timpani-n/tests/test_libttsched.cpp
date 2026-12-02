@@ -222,6 +222,68 @@ TEST_F(TtschedShmTest, ReleaseRecordIsStableBeforeTheCounterAdvances)
     EXPECT_EQ(counter(2), 42u);
 }
 
+TEST_F(TtschedShmTest, ReadReleaseRunsNewerPendingReleaseAfterOverrun)
+{
+    publish({"a", "self"});
+    ttsched_snapshot snap = read("self");
+    ASSERT_TRUE(snap.valid);
+    ASSERT_EQ(snap.idx, 1);
+
+    // Release N+1 wakes the task, then TimerMaster publishes N+2 before
+    // libttsched reads releases[idx].
+    EXPECT_EQ(ttsched_shm_publish_release(shm(), 1, 111000u), 1u);
+    snap.counter = 1u;  // counter observed by ttsched_shm_wait
+    EXPECT_EQ(ttsched_shm_publish_release(shm(), 1, 222000u), 2u);
+
+    uint64_t deadline = 0;
+    EXPECT_EQ(ttsched_shm_read_release(shm(), &snap, &deadline),
+              TTSCHED_RELEASE_READY);
+    EXPECT_EQ(snap.counter, 2u);
+    EXPECT_EQ(deadline, 222000u);
+}
+
+TEST_F(TtschedShmTest, ReadReleaseDistinguishesRetryAndStaleConditions)
+{
+    publish({"self"});
+    ttsched_snapshot snap = read("self");
+    ASSERT_TRUE(snap.valid);
+    ASSERT_EQ(snap.idx, 0);
+
+    // Counter-only publication increment (version still 0) is STALE.
+    fire(0);
+    snap.counter = 1u;
+    uint64_t deadline = 99u;
+    EXPECT_EQ(ttsched_shm_read_release(shm(), &snap, &deadline),
+              TTSCHED_RELEASE_STALE);
+
+    // Publish a real release (counter=2), then simulate a counter-only bump
+    // (counter=3) with stale release record (counter=2 < snap.counter=3).
+    EXPECT_EQ(ttsched_shm_publish_release(shm(), 0, 333000u), 2u);
+    fire(0);
+    snap.counter = 3u;
+    EXPECT_EQ(ttsched_shm_read_release(shm(), &snap, &deadline),
+              TTSCHED_RELEASE_STALE);
+
+    // Odd seq-lock version in the same generation requests RETRY without
+    // advancing snap.counter.
+    snap.counter = 2u;
+    raw_.releases[0].version = 3u;
+    EXPECT_EQ(ttsched_shm_read_release(shm(), &snap, &deadline),
+              TTSCHED_RELEASE_RETRY);
+    EXPECT_EQ(snap.counter, 2u);
+
+    // Once the writer finishes (even version), READY returns the deadline.
+    raw_.releases[0].version = 4u;
+    EXPECT_EQ(ttsched_shm_read_release(shm(), &snap, &deadline),
+              TTSCHED_RELEASE_READY);
+    EXPECT_EQ(deadline, 333000u);
+
+    // A new publication generation invalidates the old snapshot.
+    publish({"other", "self"});
+    EXPECT_EQ(ttsched_shm_read_release(shm(), &snap, &deadline),
+              TTSCHED_RELEASE_STALE);
+}
+
 TEST_F(TtschedShmTest, StoreNameTruncatesAndClearsTheRest)
 {
     ttsched_shm_store_name(shm(), 3, "abcdefghijklmnopqrstuvwxyz");

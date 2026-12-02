@@ -220,13 +220,16 @@ static __always_inline bool tt_runnable_decrement(__u64* count)
         return false;
     current = tt_runnable_load(count);
 #pragma unroll
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    for (int attempt = 0; attempt < 8; ++attempt) {
         if (current == 0)
             return false;
         if (__sync_val_compare_and_swap(count, current, current - 1) == current)
             return true;
         current = tt_runnable_load(count);
     }
+    /* Exhausted retries while count > 0: flag counter tracking unhealthy so
+     * no handover silently succeeds with a leaked runnable/held counter. */
+    __sync_fetch_and_add(&tt_hold_failure_count, 1);
     return false;
 }
 
@@ -498,9 +501,16 @@ static __always_inline void release_held_tt_tasks(__u32 bank, __u32 cpu)
 {
     struct bpf_iter_scx_dsq it;
     struct task_struct* p;
+    __u64* held_count;
     int scanned = 0;
 
-    if (cpu >= 64)
+    if (!banking_enabled)
+        return;
+    if (cpu >= 64 || !(isolated_cpu_mask & (1ULL << cpu)))
+        return;
+    held_count = bpf_map_lookup_elem(&tt_held_count_map, &cpu);
+    if (tt_runnable_load(held_count) == 0 &&
+        __sync_fetch_and_add(&tt_hold_failure_count, 0) == 0)
         return;
     bpf_iter_scx_dsq_new(&it, DSQ_TT_HELD_BASE + cpu, 0);
     while ((p = bpf_iter_scx_dsq_next(&it))) {

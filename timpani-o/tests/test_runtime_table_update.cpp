@@ -124,6 +124,14 @@ class Phase0TestPeer
     {
         std::lock_guard<std::mutex> lock(service.phase0_->mutex);
         service.phase0_->recovery_stop_ack_timeout = timeout;
+        service.phase0_->recovery_stop_ack_timeout_overridden = true;
+    }
+    static std::chrono::milliseconds EffectiveStopTimeout(
+        SchedInfoServiceImpl& service, uint32_t hyperperiod_us)
+    {
+        std::lock_guard<std::mutex> lock(service.phase0_->mutex);
+        return SchedInfoServiceImpl::EffectiveRecoveryStopAckTimeout(
+            *service.phase0_, hyperperiod_us);
     }
     static std::unique_lock<std::mutex> Lock(SchedInfoServiceImpl& service)
     {
@@ -480,14 +488,14 @@ TEST_F(Phase0Test, BusyRejectsAllOperationsBeforeAndAfterTransmission)
     Ack(next);
 }
 
-TEST_F(Phase0Test, BusyDoesNotWaitForPreparationLock)
+TEST_F(Phase0Test, SubmitWaitsForShortMutexContentionAndAccepts)
 {
     auto lock = Phase0TestPeer::Lock(Service());
     auto request = std::async(std::launch::async, [&] { return Add(w1()); });
-    const auto status = request.wait_for(std::chrono::seconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
     lock.unlock();
-    EXPECT_EQ(status, std::future_status::ready);
-    EXPECT_EQ(request.get(), -1);
+    EXPECT_EQ(request.get(), 0);
+    Ack(Send());
 }
 
 TEST_F(Phase0Test, ConcurrentRequestsAcceptOnlyOneCandidate)
@@ -798,20 +806,59 @@ TEST_F(Phase0Test, RecoveryStopTimeoutStopsTrialAndBlocksLateAckPromotion)
     EXPECT_FALSE(server_->RemoveWorkload("W1", nullptr, true));
 }
 
-TEST_F(Phase0Test, RecoveryStopRejectsMutexContentionWithoutWaiting)
+TEST_F(Phase0Test, RecoveryStopWaitsForShortMutexContentionAndSucceeds)
 {
     Seed();
     auto held = Phase0TestPeer::Lock(Service());
+    std::string resolved;
     auto stop = std::async(std::launch::async, [&] {
-        return server_->RemoveWorkload("W1", nullptr, false);
+        return server_->RemoveWorkload("W2", &resolved, false);
     });
-    const bool returned_while_locked =
-        stop.wait_for(std::chrono::milliseconds(100)) ==
-        std::future_status::ready;
+    // Hold the mutex briefly to simulate a concurrent PushPendingTables or
+    // GetScheduleTables call; RemoveWorkload must wait instead of returning
+    // a spurious busy rejection.
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
     held.unlock();
-    EXPECT_TRUE(returned_while_locked);
-    EXPECT_FALSE(stop.get());
-    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+
+    ASSERT_TRUE(wait_until([&] { return Phase0TestPeer::Pending(Service()); }));
+    const auto removed = Send();
+    EXPECT_TRUE(slots(removed, "W2").empty());
+    Ack(removed);
+    EXPECT_TRUE(stop.get());
+    EXPECT_EQ(resolved, "W2");
+}
+
+TEST_F(Phase0Test, RecoveryStopRejectsWhileUpdateAttemptIsInFlight)
+{
+    Seed();
+    ASSERT_EQ(Add(w3()), 0);
+    ASSERT_TRUE(Phase0TestPeer::Pending(Service()));
+    // An update attempt is genuinely in flight, so STOP must reject as busy.
+    EXPECT_FALSE(server_->RemoveWorkload("W2", nullptr, false));
+    // W3 exists only in the in-flight candidate (not confirmed) and must not
+    // resolve via a dead candidate fallback either.
+    EXPECT_FALSE(server_->RemoveWorkload("W3", nullptr, false));
+    Ack(Send());
+}
+
+TEST_F(Phase0Test, RecoveryStopTimeoutScalesWithConfirmedHyperperiod)
+{
+    Seed();
+    // Default 5000 ms floor applies for short hyperperiods (20 ms -> 2160 ms).
+    EXPECT_EQ(Phase0TestPeer::EffectiveStopTimeout(Service(), 20000),
+              std::chrono::milliseconds(5000));
+    // 1 s hyperperiod derives 500 + 8*1000 + 1000 + 500 = 10000 ms.
+    EXPECT_EQ(Phase0TestPeer::EffectiveStopTimeout(Service(), 1000000),
+              std::chrono::milliseconds(10000));
+    // Extreme hyperperiods are capped at 60000 ms.
+    EXPECT_EQ(Phase0TestPeer::EffectiveStopTimeout(Service(), 10000000),
+              std::chrono::milliseconds(60000));
+
+    // Explicit test override is preserved verbatim.
+    Phase0TestPeer::SetRecoveryStopAckTimeout(Service(),
+                                              std::chrono::milliseconds(50));
+    EXPECT_EQ(Phase0TestPeer::EffectiveStopTimeout(Service(), 1000000),
+              std::chrono::milliseconds(50));
 }
 
 TEST_F(Phase0Test, DeltaPathIsRejectedOnlyInPhase0)
