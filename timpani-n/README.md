@@ -350,8 +350,11 @@ flag on timpani-o. Without it, the existing table path is unchanged. With it:
   `TableApplied(success=false)`;
 - during non-RT staging (`BpfLoader::stage_table`), timpani-n verifies each
   resolved PID/TID is on `SCHED_EXT` (applying `SCHED_EXT` when needed and
-  rolling back newly switched tasks on any staging failure) so `SCX_OPS_SWITCH_PARTIAL`
-  never leaves an acknowledged task running as CFS;
+  rolling back newly switched tasks if staging itself fails) so
+  `SCX_OPS_SWITCH_PARTIAL` never leaves an acknowledged task running as CFS;
+  if a later handover step rejects and discards the staged bank, newly
+  switched tasks stay on `SCHED_EXT` and run on `SCX_DSQ_GLOBAL` with no
+  active `TaskMeta`;
 - timpani-n preserves each retained workload's complete slot multiset (task
   identity, offset, duration, deadline, CPU, current limit, layer and
   repetition count). Changes are rejected before PID resolution or staging.
