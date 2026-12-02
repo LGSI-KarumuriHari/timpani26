@@ -343,10 +343,15 @@ flag on timpani-o. Without it, the existing table path is unchanged. With it:
   (the shadow CBS map is cleared during staging; CBS bank migration is deferred
   to later phases / DDR-008 follow-up work);
 - timpani-n checks each full table on the main non-RT loop before touching
-  active state (node ID, fixed epoch and hyperperiod, one isolated CPU, TT
-  only, slot range, ID/hash consistency, a single live PID per task, at most 32
-  tasks and 2048 slots) and rejects a failing table with
+  active state (node ID, fixed epoch and hyperperiod, one isolated CPU from
+  the mask injected into BPF, TT only, slot range, ID/hash consistency, a
+  single live main-process PID or DDR-005 worker-thread TID per task, at most
+  32 tasks and 2048 slots) and rejects a failing table with
   `TableApplied(success=false)`;
+- during non-RT staging (`BpfLoader::stage_table`), timpani-n verifies each
+  resolved PID/TID is on `SCHED_EXT` (applying `SCHED_EXT` when needed and
+  rolling back newly switched tasks on any staging failure) so `SCX_OPS_SWITCH_PARTIAL`
+  never leaves an acknowledged task running as CFS;
 - timpani-n preserves each retained workload's complete slot multiset (task
   identity, offset, duration, deadline, CPU, current limit, layer and
   repetition count). Changes are rejected before PID resolution or staging.

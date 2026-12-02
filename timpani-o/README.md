@@ -283,7 +283,10 @@ baseline.
   the trial and rejects subsequent submissions until an externally
   re-established fresh trial. Existing fault reporting and STOP forwarding stay
   enabled; STOP preserves the last confirmed O model until a correlated
-  `TableApplied(success=true)` confirms removal.
+  `TableApplied(success=true)` confirms removal. By default, the recovery STOP
+  ACK wait scales with the confirmed hyperperiod and `kMaxHandoverBoundaries`
+  (floored at 5 s and capped at 60 s) so legitimate slow handovers are not
+  falsely timed out; late-ACK reconciliation remains deferred to Phase 2.
 
 The two opt-in C++ connection methods are `SchedInfoServer::EnablePhase0` and
 `PushPendingTables`. Enable before either gRPC server starts; the orchestrator
