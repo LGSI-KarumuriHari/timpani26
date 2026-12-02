@@ -74,3 +74,37 @@ target_link_libraries(test_schedstat_monitor_bpf_event PRIVATE
 )
 add_test(NAME SchedstatMonitorBpfEventTest COMMAND test_schedstat_monitor_bpf_event)
 set_tests_properties(SchedstatMonitorBpfEventTest PROPERTIES TIMEOUT 30)
+
+# 4. FaultMonitor unit tests (with mock libbpf ring buffer)
+add_executable(test_fault_monitor
+    test_fault_monitor.cpp
+    ../src/fault_monitor.cpp
+)
+target_include_directories(test_fault_monitor BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/mock_bpf
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_link_libraries(test_fault_monitor PRIVATE
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+add_test(NAME FaultMonitorTest COMMAND test_fault_monitor)
+set_tests_properties(FaultMonitorTest PROPERTIES TIMEOUT 30)
+
+# 5. TimerMaster unit tests (with mock BpfLoader)
+add_executable(test_timer_master
+    test_timer_master.cpp
+    ../src/timer_master.cpp
+)
+target_include_directories(test_timer_master PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_link_libraries(test_timer_master PRIVATE
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+    rt
+)
+add_test(NAME TimerMasterTest COMMAND test_timer_master)
+set_tests_properties(TimerMasterTest PROPERTIES TIMEOUT 30)
