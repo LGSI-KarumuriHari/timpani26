@@ -61,6 +61,7 @@ void FaultMonitor::poll_loop() {
 }
 
 int FaultMonitor::ring_buf_callback(void* ctx, void* data, size_t len) {
+    if (len < sizeof(FaultEvent)) return 0;
     auto* self = static_cast<FaultMonitor*>(ctx);
     auto* event = static_cast<const FaultEvent*>(data);
     uint32_t current_dmiss = 0;

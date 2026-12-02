@@ -212,8 +212,12 @@ if(CONFIG_TRACE_BPF)
 
     include_directories(${CMAKE_BINARY_DIR}/libbpf/usr/include)
 
-    # Build sched_ext BPF scheduler (timpani.bpf.c)
+    # Build sched_ext BPF scheduler (timpani.bpf.c). The headers it includes
+    # are listed so that a change in one of them rebuilds the object and the
+    # skeleton: user space reads the same structs from maps.h.
     ADD_BPF(src/bpf_loader.cpp src/bpf/timpani.bpf.c timpani.bpf.o timpani.skel.h
+        "${CMAKE_SOURCE_DIR}/src/bpf/maps.h"
+        "${CMAKE_SOURCE_DIR}/src/bpf/job_fsm.h"
         "${CMAKE_SOURCE_DIR}/../sample-apps/src/tt_completion.h")
 
     if(TIMPANI_ENABLE_GPDATA)
@@ -229,6 +233,7 @@ set(TIMPANI_N_SOURCES
     src/timer_master.cpp
     src/bpf_loader.cpp
     src/fault_monitor.cpp
+    src/replenisher.cpp
     src/task_registry.cpp
     src/phase0_prepare.cpp
     src/phase0_handover.cpp
@@ -386,6 +391,9 @@ if(BUILD_TESTS)
 
     add_test(NAME Phase0AttemptTest COMMAND test_phase0_attempt)
     set_tests_properties(Phase0AttemptTest PROPERTIES TIMEOUT 30)
+
+    # Host tests of the CBS window rules (tests/); also builds stand-alone.
+    add_subdirectory(tests)
 endif()
 
     # ============================================================================

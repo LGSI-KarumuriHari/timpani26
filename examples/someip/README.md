@@ -155,12 +155,14 @@ registered. Run the commands from `$TIMPANI_ROOT/examples/someip/build` with
 | Wakeup latency | `./radar_based_fcw/fcw_consumer --wakeup-delay-ms 5` | normal | consumer log: `WAKEUP/E2E LATENCY EXCEEDED` (limit 3 ms) |
 | Budget exceeded | `./radar_based_fcw/fcw_consumer --overrun-ms 10` | normal | `FAULT_BUDGET_EXCEED` in the timpani-n log |
 | TT deadline miss | normal | `./radar_based_fcw/mock_radar_producer --tt-overrun-ms 25` | `Dmiss` lines for `tt_task`, fault to timpani-o |
-| CBS deadline miss | `./radar_based_fcw/fcw_consumer --overrun-ms 10` | normal | `Dmiss` lines for `cbs_task` |
+| CBS deadline miss | `./radar_based_fcw/fcw_consumer --overrun-ms 10` | normal | consumer log: `DEADLINE_MISS`; timpani-n reports nothing yet |
 
 Notes:
 - `--burst-ms` replaces the timpani-n wake-up with a local timer, so use it only for the MIT case.
 - Budget exceeded and the CBS deadline miss occur together: an overrun that is throttled also takes
   longer than the 5 ms deadline.
+- The BPF scheduler does not judge CBS (L2) deadlines any more (DDR-008 D-20). Until the node-side
+  deadline monitor exists, a CBS deadline miss shows only in the consumer log.
 - The deadline-miss fault is forwarded to timpani-o only after `max_dmiss` (2) is exceeded; expect a
   few `Dmiss` counts for `tt_task` right after start-up.
 - The MIT and wakeup-latency anomalies are detected by `libtimpani_rt` and appear only in the

@@ -208,13 +208,6 @@ std::string resolve_node_id(const RuntimeOptions& options)
     return "node";
 }
 
-uint64_t monotonic_now_ns()
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
-}
-
 timpani::node::v1::FaultType to_proto_fault_type(uint8_t bpf_fault_type)
 {
     switch (bpf_fault_type) {
@@ -889,6 +882,18 @@ int main(int argc, char** argv)
 
                     for (const auto& cbs_entry : layer.cbs_entries()) {
                         const std::string& task_id = cbs_entry.task_id();
+                        // A server needs a budget and a window length: with
+                        // either at 0 the budget cannot be enforced.
+                        if (cbs_entry.budget_us() == 0 ||
+                            cbs_entry.period_us() == 0) {
+                            std::cerr << "[main] CBS entry rejected, budget="
+                                      << cbs_entry.budget_us() << "us period="
+                                      << cbs_entry.period_us()
+                                      << "us: " << task_id << std::endl;
+                            record_apply_error(
+                                "CBS budget or period is 0: " + task_id);
+                            continue;
+                        }
                         bool is_thread = false;
                         pid_t pid = find_task_by_comm(task_id, is_thread);
                         const char* id_kind = is_thread ? "tid" : "pid";
@@ -924,34 +929,16 @@ int main(int argc, char** argv)
                         meta.activation_ns = 0;
                         meta.cgroup_id = 0;
 
-                        if (!bpf_loader.update_task_meta(
-                                static_cast<uint32_t>(pid), meta)) {
-                            std::cerr << "[main] Failed to register CBS task "
-                                         "in BPF task_meta_map: "
-                                      << task_id << " " << id_kind << "=" << pid << std::endl;
-                            record_apply_error("CBS task_meta update failed: " +
-                                               task_id);
-                            continue;
-                        }
-
-                        if (apply_sched_ext(pid, id_kind) == 0) {
-                            std::cout << "[main] Applied SCHED_EXT to CBS "
-                                      << task_id << " " << id_kind << "=" << pid << std::endl;
-                        }
-
+                        // Written before TaskMeta, through which BPF finds
+                        // it. No window is open yet (replenish_at_ns = 0);
+                        // the first activation opens it.
                         CbsState cbs_state = {};
                         cbs_state.task_id_hash = cbs_entry.task_id_hash();
                         cbs_state.budget_us = cbs_entry.budget_us();
                         cbs_state.period_us = cbs_entry.period_us();
                         cbs_state.remaining_us = cbs_entry.budget_us();
                         cbs_state.exec_start_ns = 0;
-                        cbs_state.replenish_at_ns =
-                            cbs_entry.period_us() > 0
-                                ? monotonic_now_ns() +
-                                      static_cast<uint64_t>(
-                                          cbs_entry.period_us()) *
-                                          1000ULL
-                                : 0;
+                        cbs_state.replenish_at_ns = 0;
                         cbs_state.deadline_us = cbs_entry.deadline_us();
 
                         uint64_t cbs_key = cbs_entry.workload_id_hash() ^
@@ -963,6 +950,30 @@ int main(int argc, char** argv)
                                                task_id);
                             continue;
                         }
+
+                        if (!bpf_loader.update_task_meta(
+                                static_cast<uint32_t>(pid), meta)) {
+                            std::cerr << "[main] Failed to register CBS task "
+                                         "in BPF task_meta_map: "
+                                      << task_id << " " << id_kind << "=" << pid
+                                      << std::endl;
+                            bpf_loader.delete_cbs_state(cbs_key);
+                            record_apply_error("CBS task_meta update failed: " +
+                                               task_id);
+                            continue;
+                        }
+
+                        if (apply_sched_ext(pid, id_kind) != 0) {
+                            bpf_loader.delete_task_meta(
+                                static_cast<uint32_t>(pid));
+                            bpf_loader.delete_cbs_state(cbs_key);
+                            record_apply_error("CBS SCHED_EXT failed: " +
+                                               task_id);
+                            continue;
+                        }
+                        std::cout << "[main] Applied SCHED_EXT to CBS "
+                                  << task_id << " " << id_kind << "=" << pid
+                                  << std::endl;
 
                         std::cout << "[main] Registered CBS task in BPF: "
                                   << task_id << " " << id_kind << "=" << pid << " cpu="
