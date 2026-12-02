@@ -448,8 +448,10 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
 
     // With SCX_OPS_SWITCH_PARTIAL, a task not on SCHED_EXT is invisible to
     // scx_timpani. Ensure every prepared PID/TID is on SCHED_EXT on this
-    // non-RT path, and roll back newly switched tasks on any failure so a
-    // rejected attempt leaves no partial policy change (REQ-RTU-P0-F-006).
+    // non-RT path; if staging itself fails, roll back tasks newly switched
+    // in this call. If a later handover step rejects and discards the staged
+    // bank, newly switched tasks stay on SCHED_EXT with no active TaskMeta
+    // and fall back to SCX_DSQ_GLOBAL (matching sample_apps startup).
     std::vector<SavedSchedPolicy> switched_policies;
     if (!prepared.tasks.empty() &&
         !ensure_tasks_sched_ext(prepared.tasks, switched_policies)) {
@@ -577,14 +579,29 @@ bool BpfLoader::tt_retired_count(uint32_t cpu, uint64_t& count) const {
 
 bool BpfLoader::reset_tt_hold_tracking() {
     if (!skel_ || !skel_->bss) return false;
-    __atomic_store_n(&skel_->bss->tt_hold_failure_count, 0u,
-                     __ATOMIC_RELEASE);
+    const uint64_t dec_failures = __atomic_load_n(
+        &skel_->bss->tt_decrement_failure_count, __ATOMIC_ACQUIRE);
+    if (dec_failures != 0) {
+        std::cerr << "[BpfLoader] TT counter CAS exhaustion detected ("
+                  << dec_failures << "); refusing to reset hold tracking"
+                  << std::endl;
+        return false;
+    }
+    const uint64_t prev_hold_failures = __atomic_exchange_n(
+        &skel_->bss->tt_hold_failure_count, 0u, __ATOMIC_ACQ_REL);
+    if (prev_hold_failures != 0) {
+        std::cerr << "[BpfLoader] Clearing prior tt_hold_failure_count="
+                  << prev_hold_failures << " before next Phase 0 attempt"
+                  << std::endl;
+    }
     return true;
 }
 
 bool BpfLoader::tt_hold_tracking_healthy() const {
     return skel_ && skel_->bss &&
            __atomic_load_n(&skel_->bss->tt_hold_failure_count,
+                           __ATOMIC_ACQUIRE) == 0 &&
+           __atomic_load_n(&skel_->bss->tt_decrement_failure_count,
                            __ATOMIC_ACQUIRE) == 0;
 }
 

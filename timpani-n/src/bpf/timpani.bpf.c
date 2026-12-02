@@ -45,6 +45,7 @@ struct KernelControl kernel_control = {
 };
 volatile __u32 tt_kick_cpu_request = 64;
 volatile __u64 tt_hold_failure_count = 0;
+volatile __u64 tt_decrement_failure_count = 0;
 
 // SCX_DSQ_LOCAL and SCX_SLICE_DFL are enums in vmlinux.h
 // Removing incorrect macro fallbacks that redefine them to 0
@@ -227,9 +228,10 @@ static __always_inline bool tt_runnable_decrement(__u64* count)
             return true;
         current = tt_runnable_load(count);
     }
-    /* Exhausted retries while count > 0: flag counter tracking unhealthy so
-     * no handover silently succeeds with a leaked runnable/held counter. */
-    __sync_fetch_and_add(&tt_hold_failure_count, 1);
+    /* Exhausted retries while count > 0: record in a sticky counter that is
+     * never cleared by reset_tt_hold_tracking(), so a counter leak between
+     * attempts cannot pass the next handover health check silently. */
+    __sync_fetch_and_add(&tt_decrement_failure_count, 1);
     return false;
 }
 
@@ -509,8 +511,7 @@ static __always_inline void release_held_tt_tasks(__u32 bank, __u32 cpu)
     if (cpu >= 64 || !(isolated_cpu_mask & (1ULL << cpu)))
         return;
     held_count = bpf_map_lookup_elem(&tt_held_count_map, &cpu);
-    if (tt_runnable_load(held_count) == 0 &&
-        __sync_fetch_and_add(&tt_hold_failure_count, 0) == 0)
+    if (tt_runnable_load(held_count) == 0 && tt_hold_failure_count == 0)
         return;
     bpf_iter_scx_dsq_new(&it, DSQ_TT_HELD_BASE + cpu, 0);
     while ((p = bpf_iter_scx_dsq_next(&it))) {
