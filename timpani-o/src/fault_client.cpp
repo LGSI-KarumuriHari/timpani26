@@ -3,10 +3,12 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "fault_client.h"
+
+#include <chrono>
 #include <iostream>
 
 #include "tlog.h"
-#include "fault_client.h"
 
 FaultServiceClient& FaultServiceClient::GetInstance()
 {
@@ -78,6 +80,8 @@ bool FaultServiceClient::SendFaultRpc(const FaultInfo& request)
 {
     Response reply;
     ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() +
+                         std::chrono::seconds(1));
 
     TLOG_INFO("Notifying Pullpiri - Workload: ", request.workload_id(),
               ", Node: ", request.node_id(), ", Task: ", request.task_name(),
@@ -115,8 +119,15 @@ bool FaultServiceClient::FlushRetryQueueLocked()
 void FaultServiceClient::EnqueueRetryLocked(const FaultInfo& request)
 {
     if (retry_queue_.size() >= kMaxRetryQueue) {
+        const FaultInfo dropped = std::move(retry_queue_.front());
         retry_queue_.pop_front();
-        TLOG_WARN("Retry queue full. Dropping oldest fault event.");
+        dropped_fault_count_++;
+        TLOG_ERROR("Fault retry queue full (", kMaxRetryQueue,
+                   "). Dropping oldest fault event ", dropped.workload_id(),
+                   "/", dropped.task_name(), " (node=", dropped.node_id(),
+                   "), which will not be delivered to Pullpiri. "
+                   "Dropped so far: ",
+                   dropped_fault_count_);
     }
 
     retry_queue_.push_back(request);

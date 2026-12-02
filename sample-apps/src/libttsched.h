@@ -9,6 +9,11 @@
 
 #define TIMPANI_TTSCHED_MAGIC \
     0x54494D50U /* "TIMP" — set when schedule is ready */
+/* Protocol version of the /timpani_ttsched layout. Version 2 is the
+ * even/odd generation publication protocol. A reader that observes a
+ * different value is paired with an incompatible daemon and must fail
+ * loudly instead of silently skipping work. */
+#define TIMPANI_TTSCHED_VERSION 2U
 #define TIMPANI_MAX_TASKS 32
 
 /**
@@ -38,8 +43,8 @@ struct timpani_ttsched_shm {
     uint32_t
         magic; /* TIMPANI_TTSCHED_MAGIC when schedule is ready, 0 otherwise */
     uint32_t n_tasks; /* number of active task slots (atomic RELEASE write) */
-    uint32_t generation; /* monotonically incremented on schedule update */
-    uint32_t _pad;
+    uint32_t generation; /* even when stable, odd while being published */
+    uint32_t version;    /* TIMPANI_TTSCHED_VERSION of the writing daemon */
     struct timpani_task_slot tasks[TIMPANI_MAX_TASKS];
     struct timpani_tt_release releases[TIMPANI_MAX_TASKS];
 };
@@ -62,12 +67,15 @@ void ttsched_init(void);
  * ttsched_wait_next_period() - Block until TimerMaster fires this task's slot.
  *
  * Returns:
- *   0  — woken by TimerMaster (slot fired); caller should execute workload.
- *  -1  — SHM not ready, slot not found, or shutdown detected (magic = 0);
+ *   0  — this task's own slot fired: its counter advanced in a stable
+ *        (even-generation) publication; caller should execute workload.
+ *  -1  — SHM not ready or being published, slot not found (not yet
+ *         published, removed or cleared), or shutdown detected (magic = 0);
  *         caller must skip the workload and retry on the next call.
  *
- * Falls back to usleep(1000) and returns -1 if the schedule is not yet
- * published or timpani-n is not running.
+ * Publication, control and signal wakes without a counter advance are not
+ * reported as jobs. Falls back to usleep(1000) and returns -1 if the schedule
+ * is not yet published or timpani-n is not running.
  */
 int ttsched_wait_next_period(void);
 

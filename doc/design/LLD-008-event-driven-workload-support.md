@@ -1525,7 +1525,7 @@ The object lifecycle is carried over from 9209bc5 and follows the LLD §5.6 proc
 
 **TT slots**
 
-- TT slots use the same-size slots of the same object. The existing handshake is unchanged. `magic = 0` → TT slot `counter++` + wake-up → write the name → `n_tasks` (release) → `generation++` (release) → `magic = TIMPANI_TTSCHED_MAGIC` (release). A retained TT task keeps its previous index, and a new TT task uses the lowest free index that has never been assigned to an EVT.
+- TT slots use the same-size slots of the same object. The existing handshake is unchanged. `magic = 0` → TT slot `counter++` + wake-up → write the name → `n_tasks` (release) → raise `generation` to an odd value (release) → update slot fields → raise `generation` to an even value (release) → `magic = TIMPANI_TTSCHED_MAGIC` (release). `generation` follows the even/odd protocol: even means "stable snapshot" and odd means "publishing", and readers accept snapshots only at an even `generation` (§6, F-14). A retained TT task keeps its previous index, and a new TT task uses the lowest free index that has never been assigned to an EVT.
 - "Incrementing `counter` on all slots" applies **only to TT slots**. The `counter` of an EVT slot is incremented by TIMPANI-N on activation, deactivation, and close, and by the poster in step (f) of an accepted post.
 
 **Assignment and retention of EVT slots (`update_evt_slots`)**

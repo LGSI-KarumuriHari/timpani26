@@ -6,11 +6,13 @@
 #ifndef FAULT_CLIENT_H
 #define FAULT_CLIENT_H
 
+#include <grpcpp/grpcpp.h>
+
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <grpcpp/grpcpp.h>
 
 #include "proto/schedinfo.grpc.pb.h"
 
@@ -71,6 +73,7 @@ class FaultServiceClient
     std::unique_ptr<FaultService::Stub> stub_;
     bool initialized_;
     std::deque<FaultInfo> retry_queue_;
+    uint64_t dropped_fault_count_ = 0;
     std::mutex mutex_;
 };
 

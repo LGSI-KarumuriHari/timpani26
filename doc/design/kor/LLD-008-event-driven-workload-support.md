@@ -1525,7 +1525,7 @@ MISSED는 정확히 한 번 성공한 CAS로 설정된다. 설정 주체는 다�
 
 **TT 슬롯**
 
-- TT 슬롯은 같은 객체의 같은 크기 슬롯을 쓴다. 기존 핸드셰이크는 그대로다. `magic = 0` → TT 슬롯 `counter++` + 깨움 → 이름 기록 → `n_tasks`(release) → `generation++`(release) → `magic = TIMPANI_TTSCHED_MAGIC`(release). 유지되는 TT 태스크는 이전 인덱스를 쓰고, 새 TT 태스크는 EVT에 배정된 적이 없는 가장 낮은 빈 인덱스를 쓴다.
+- TT 슬롯은 같은 객체의 같은 크기 슬롯을 쓴다. 기존 핸드셰이크는 그대로다. `magic = 0` → TT 슬롯 `counter++` + 깨움 → 이름 기록 → `n_tasks`(release) → `generation`을 홀수로 올림(release) → 슬롯 필드 갱신 → `generation`을 짝수로 올림(release) → `magic = TIMPANI_TTSCHED_MAGIC`(release). `generation`은 짝수/홀수 프로토콜을 따른다: 짝수는 "안정 스냅샷", 홀수는 "게시 중"을 뜻하며, 리더는 짝수 `generation`에서만 스냅샷을 읽는다(§6, F-14). 유지되는 TT 태스크는 이전 인덱스를 쓰고, 새 TT 태스크는 EVT에 배정된 적이 없는 가장 낮은 빈 인덱스를 쓴다.
 - "전 슬롯 `counter` 증가"는 **TT 슬롯에만** 적용한다. EVT 슬롯의 `counter`는 TIMPANI-N이 활성화·비활성화·닫기에서, 게시자가 수락된 게시의 (f) 단계에서 올린다.
 
 **EVT 슬롯의 배정과 유지 (`update_evt_slots`)**
