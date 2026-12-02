@@ -95,8 +95,9 @@ public:
     /// Stops watching one server. Other servers keep their schedule.
     void remove(uint64_t cbs_key);
 
-    /// Starts the loop thread. Returns false if it is already running or
-    /// the thread could not be created.
+    /// Starts the loop thread. Returns false if it is already running, the
+    /// mutex or the condition variable could not be set up, or the thread
+    /// could not be created.
     bool start();
 
     /// Stops the loop thread and waits for it. Safe to call twice, and
@@ -114,6 +115,8 @@ private:
 
     pthread_mutex_t mu_;  // priority inheritance: the loop may run SCHED_FIFO
     pthread_cond_t cv_;   // waits on CLOCK_MONOTONIC
+    bool mutex_ok_ = false;
+    bool cond_ok_ = false;
 
     // All fields below are read and written under mu_ only.
     std::vector<ReplenishServer> heap_;  // min-heap by next_ns

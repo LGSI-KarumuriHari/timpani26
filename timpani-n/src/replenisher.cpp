@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -39,7 +40,13 @@ struct LaterCheckFirst {
 
 struct timespec to_timespec(uint64_t ns)
 {
+    constexpr time_t SEC_MAX = std::numeric_limits<time_t>::max();
     struct timespec ts;
+    if (ns / NS_PER_SEC > static_cast<uint64_t>(SEC_MAX)) {
+        ts.tv_sec = SEC_MAX;
+        ts.tv_nsec = static_cast<long>(NS_PER_SEC - 1);
+        return ts;
+    }
     ts.tv_sec = static_cast<time_t>(ns / NS_PER_SEC);
     ts.tv_nsec = static_cast<long>(ns % NS_PER_SEC);
     return ts;
@@ -47,8 +54,9 @@ struct timespec to_timespec(uint64_t ns)
 
 // Waits on `cv` until the CLOCK_MONOTONIC time `deadline_ns`, a signal or a
 // spurious wakeup. The caller re-evaluates its condition in every case.
-void wait_until_mono(pthread_cond_t* cv, pthread_mutex_t* mu,
-                     uint64_t deadline_ns)
+// Returns the pthread error number (0 or ETIMEDOUT in normal operation).
+int wait_until_mono(pthread_cond_t* cv, pthread_mutex_t* mu,
+                    uint64_t deadline_ns)
 {
 #if defined(__APPLE__)
     // Darwin has no pthread_condattr_setclock(); only the host unit tests
@@ -56,44 +64,55 @@ void wait_until_mono(pthread_cond_t* cv, pthread_mutex_t* mu,
     const uint64_t now_ns = mono_now_ns();
     const struct timespec relative =
         to_timespec(deadline_ns > now_ns ? deadline_ns - now_ns : 0);
-    pthread_cond_timedwait_relative_np(cv, mu, &relative);
+    return pthread_cond_timedwait_relative_np(cv, mu, &relative);
 #else
     const struct timespec absolute = to_timespec(deadline_ns);
-    pthread_cond_timedwait(cv, mu, &absolute);
+    return pthread_cond_timedwait(cv, mu, &absolute);
 #endif
 }
 
 // pthread calls return the error number. A failure here leaves the loop
 // working but without the property the call was meant to give, so it is
 // reported instead of ignored.
-void report_if_failed(int rc, const char* what)
+bool report_if_failed(int rc, const char* what)
 {
     if (rc != 0) {
         std::cerr << "[Replenisher] " << what << " failed: "
                   << std::strerror(rc) << std::endl;
     }
+    return rc == 0;
 }
 
-void init_monotonic_cond(pthread_cond_t* cv)
+// A condition variable on CLOCK_REALTIME would time out at once for the
+// CLOCK_MONOTONIC deadlines of the loop, so a clock failure is fatal.
+bool init_monotonic_cond(pthread_cond_t* cv)
 {
     pthread_condattr_t attr;
-    report_if_failed(pthread_condattr_init(&attr), "condattr init");
+    if (!report_if_failed(pthread_condattr_init(&attr), "condattr init"))
+        return false;
+    bool ok = true;
 #if !defined(__APPLE__)
-    report_if_failed(pthread_condattr_setclock(&attr, CLOCK_MONOTONIC),
-                     "monotonic clock for the condition variable");
+    ok = report_if_failed(pthread_condattr_setclock(&attr, CLOCK_MONOTONIC),
+                          "monotonic clock for the condition variable");
 #endif
-    report_if_failed(pthread_cond_init(cv, &attr), "cond init");
+    ok = ok && report_if_failed(pthread_cond_init(cv, &attr), "cond init");
     pthread_condattr_destroy(&attr);
+    return ok;
 }
 
-void init_priority_inherit_mutex(pthread_mutex_t* mu)
+// Without priority inheritance the loop still works, so only the mutex
+// itself is required.
+bool init_priority_inherit_mutex(pthread_mutex_t* mu)
 {
     pthread_mutexattr_t attr;
-    report_if_failed(pthread_mutexattr_init(&attr), "mutexattr init");
+    if (!report_if_failed(pthread_mutexattr_init(&attr), "mutexattr init"))
+        return false;
     report_if_failed(pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT),
                      "priority inheritance for the mutex");
-    report_if_failed(pthread_mutex_init(mu, &attr), "mutex init");
+    const bool ok =
+        report_if_failed(pthread_mutex_init(mu, &attr), "mutex init");
     pthread_mutexattr_destroy(&attr);
+    return ok;
 }
 
 uint64_t saturating_add(uint64_t a, uint64_t b)
@@ -122,19 +141,23 @@ uint64_t next_replenish_check_ns(const ReplenishSnapshot& snapshot,
 Replenisher::Replenisher(ReplenishKicker& kicker, int fifo_priority)
     : kicker_(kicker), fifo_priority_(fifo_priority)
 {
-    init_priority_inherit_mutex(&mu_);
-    init_monotonic_cond(&cv_);
+    mutex_ok_ = init_priority_inherit_mutex(&mu_);
+    cond_ok_ = init_monotonic_cond(&cv_);
 }
 
 Replenisher::~Replenisher()
 {
     stop();
-    pthread_cond_destroy(&cv_);
-    pthread_mutex_destroy(&mu_);
+    if (cond_ok_)
+        pthread_cond_destroy(&cv_);
+    if (mutex_ok_)
+        pthread_mutex_destroy(&mu_);
 }
 
 void Replenisher::set_servers(std::vector<ReplenishServer> servers)
 {
+    if (!mutex_ok_ || !cond_ok_)
+        return;
     // Allocation and ordering happen here, outside the lock.
     const uint64_t now_ns = mono_now_ns();
     for (ReplenishServer& server : servers)
@@ -151,6 +174,8 @@ void Replenisher::set_servers(std::vector<ReplenishServer> servers)
 
 void Replenisher::remove(uint64_t cbs_key)
 {
+    if (!mutex_ok_ || !cond_ok_)
+        return;
     pthread_mutex_lock(&mu_);
     heap_.erase(std::remove_if(heap_.begin(), heap_.end(),
                                [cbs_key](const ReplenishServer& server) {
@@ -168,6 +193,12 @@ void Replenisher::remove(uint64_t cbs_key)
 bool Replenisher::start()
 {
     std::lock_guard<std::mutex> control(control_mu_);
+    if (!mutex_ok_ || !cond_ok_) {
+        std::cerr << "[Replenisher] loop not started: mutex or condition "
+                     "variable setup failed"
+                  << std::endl;
+        return false;
+    }
     if (thread_.joinable())
         return false;
 
@@ -191,6 +222,8 @@ bool Replenisher::start()
 void Replenisher::stop()
 {
     std::lock_guard<std::mutex> control(control_mu_);
+    if (!mutex_ok_ || !cond_ok_)
+        return;
 
     pthread_mutex_lock(&mu_);
     running_ = false;
@@ -221,6 +254,7 @@ void Replenisher::apply_rt_priority() const
 void Replenisher::loop()
 {
     apply_rt_priority();
+    bool wait_error_reported = false;
 
     pthread_mutex_lock(&mu_);
     while (running_) {
@@ -232,7 +266,16 @@ void Replenisher::loop()
         ReplenishServer server = heap_.front();
         if (mono_now_ns() < server.next_ns) {
             // Until the earliest check, a table change, a removal or stop().
-            wait_until_mono(&cv_, &mu_, server.next_ns);
+            const int rc = wait_until_mono(&cv_, &mu_, server.next_ns);
+            if (rc != 0 && rc != ETIMEDOUT) {
+                // Back off instead of spinning at RT priority.
+                if (!wait_error_reported)
+                    wait_error_reported = !report_if_failed(rc, "timed wait");
+                pthread_mutex_unlock(&mu_);
+                std::this_thread::sleep_for(
+                    std::chrono::nanoseconds(REPLENISH_RETRY_NS));
+                pthread_mutex_lock(&mu_);
+            }
             continue;
         }
 
