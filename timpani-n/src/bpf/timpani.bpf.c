@@ -623,10 +623,13 @@ static __always_inline void promote_throttled_if_replenished(
             continue;
 
         /* Rule 3: refill once the window has ended; the new window starts
-         * now and the task is appended behind the ones already waiting. */
-        if (cbs_try_promote(cbs, now)) {
+         * now and the task is appended behind the ones already waiting.
+         * Every CPU scans DSQ_THROTTLED: only the one whose move succeeds
+         * touches the server. */
+        if (cbs_promote_due(cbs, now) &&
+            scx_bpf_dispatch_from_dsq(&it, p, DSQ_CBS, 0)) {
+            cbs_try_promote(cbs, now);
             job_fsm_on_promote(meta, now);
-            scx_bpf_dispatch_from_dsq(&it, p, DSQ_CBS, 0);
             scx_bpf_kick_cpu(meta->assigned_cpu, SCX_KICK_IDLE);
         }
     }
@@ -676,7 +679,8 @@ void BPF_PROG(runnable, struct task_struct* p, u64 enq_flags)
     if (!acquire_current_bank(&bank))
         return;
     meta = lookup_task_meta(pid, bank);
-    if (meta && meta->scheduling_type == SCHED_TYPE_CBS)
+    if (meta && meta->scheduling_type == SCHED_TYPE_CBS &&
+        meta->job_state == JOB_WAITING)
         job_fsm_start_interval(meta, lookup_cbs(cbs_key_from_meta(meta), bank),
                                bpf_ktime_get_ns());
     release_bank_ref(bank);
@@ -851,6 +855,10 @@ void BPF_PROG(stopping, struct task_struct* p, bool runnable)
              * nothing. The window end is left untouched. No L2 deadline
              * is judged here (DDR-008 D-20). */
             meta->budget_used_us += cbs_charge(cbs, now);
+            /* Go through enqueue() to be throttled, not back to the local
+             * DSQ (LLD-008 4.4). */
+            if (runnable && cbs->remaining_us == 0)
+                p->scx.slice = 0;
         }
     }
 

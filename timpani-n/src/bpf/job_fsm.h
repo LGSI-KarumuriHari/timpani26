@@ -120,6 +120,12 @@ static __always_inline __u32 cbs_charge(struct CbsState* c, __u64 now)
     return used_us > CBS_US_MAX ? (__u32)CBS_US_MAX : (__u32)used_us;
 }
 
+/* Rule 3 check without side effects: 1 if cbs_try_promote() would succeed. */
+static __always_inline int cbs_promote_due(const struct CbsState* c, __u64 now)
+{
+    return c->remaining_us != 0 || now >= c->replenish_at_ns;
+}
+
 /* Rule 3. Returns 1 if the server may run again. No tolerance is applied. */
 static __always_inline int cbs_try_promote(struct CbsState* c, __u64 now)
 {

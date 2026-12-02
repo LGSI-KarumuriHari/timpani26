@@ -538,6 +538,30 @@ TEST(CbsWindowTest, PromotionOfServerWithBudgetKeepsBudgetAndWindow)
     EXPECT_EQ(server.throttled, 0u);
 }
 
+// The promotion scan moves the task before it refills, so the due check must
+// agree with cbs_try_promote() and must not change the server.
+TEST(CbsWindowTest, PromoteDueMatchesPromotionWithoutSideEffects)
+{
+    CbsState server = make_server();
+    cbs_on_activation(&server, at(0));
+    server.remaining_us = 0;
+    server.throttled = 1;
+    const CbsState before = server;
+
+    const int due_before_end = cbs_promote_due(&server, at(0) + PERIOD_NS - 1);
+    const int due_at_end = cbs_promote_due(&server, at(0) + PERIOD_NS);
+
+    EXPECT_EQ(due_before_end, 0);
+    EXPECT_EQ(due_at_end, 1);
+    EXPECT_EQ(server.remaining_us, before.remaining_us);
+    EXPECT_EQ(server.replenish_at_ns, before.replenish_at_ns);
+    EXPECT_EQ(server.throttled, before.throttled);
+    EXPECT_EQ(cbs_try_promote(&server, at(0) + PERIOD_NS), due_at_end);
+
+    server.remaining_us = 300;
+    EXPECT_EQ(cbs_promote_due(&server, at(1)), 1);
+}
+
 // (P-b): a task that never sleeps gets at most C_s of CPU time per window.
 // The run length is capped by the remaining budget, as the running op does
 // with the slice, so the CPU time below is what the server really obtained.
