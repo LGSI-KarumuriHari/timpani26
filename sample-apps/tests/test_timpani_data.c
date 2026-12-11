@@ -1,0 +1,216 @@
+// SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+// SPDX-License-Identifier: MIT
+
+#define _GNU_SOURCE
+
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/futex.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include "libttsched.h"
+#include "timpani_data_shm.h"
+#include "timpani_data_shm_proto.h"
+#include "ttsched_shm.h"
+
+#define CHECK(condition)                                                       \
+    do {                                                                       \
+        if (!(condition)) {                                                    \
+            fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, \
+                    #condition);                                               \
+            exit(1);                                                           \
+        }                                                                      \
+    } while (0)
+
+struct consumer_context {
+    const char* name;
+    uint32_t expected_token;
+    int wait_only;
+    atomic_int initialized;
+    int result;
+    int error_number;
+};
+
+static struct timpani_ttsched_shm* g_tt_shm;
+static struct timpani_data_shm* g_data_shm;
+static int g_tt_fd = -1;
+static int g_data_fd = -1;
+
+static void create_objects(void)
+{
+    uint32_t publishing;
+
+    shm_unlink(TIMPANI_TTSCHED_SHM_NAME);
+    shm_unlink(TIMPANI_DATA_NAME);
+    g_tt_fd =
+        shm_open(TIMPANI_TTSCHED_SHM_NAME, O_CREAT | O_EXCL | O_RDWR, 0660);
+    CHECK(g_tt_fd >= 0);
+    CHECK(ftruncate(g_tt_fd, sizeof(struct timpani_ttsched_shm)) == 0);
+    g_tt_shm = mmap(NULL, sizeof(*g_tt_shm), PROT_READ | PROT_WRITE, MAP_SHARED,
+                    g_tt_fd, 0);
+    CHECK(g_tt_shm != MAP_FAILED);
+    memset(g_tt_shm, 0, sizeof(*g_tt_shm));
+    publishing = ttsched_shm_begin_publish(g_tt_shm);
+    ttsched_shm_store_name(g_tt_shm, 0, "source");
+    ttsched_shm_store_name(g_tt_shm, 1, "fusion");
+    ttsched_shm_store_name(g_tt_shm, 2, "sink");
+    ttsched_shm_store_n_tasks(g_tt_shm, 3);
+    CHECK(ttsched_shm_end_publish(g_tt_shm, publishing) == 2U);
+
+    g_data_fd = shm_open(TIMPANI_DATA_NAME, O_CREAT | O_EXCL | O_RDWR, 0660);
+    CHECK(g_data_fd >= 0);
+    CHECK(ftruncate(g_data_fd, sizeof(struct timpani_data_shm)) == 0);
+    g_data_shm = mmap(NULL, sizeof(*g_data_shm), PROT_READ | PROT_WRITE,
+                      MAP_SHARED, g_data_fd, 0);
+    CHECK(g_data_shm != MAP_FAILED);
+    memset(g_data_shm, 0, sizeof(*g_data_shm));
+    g_data_shm->header.abi_version = TIMPANI_DATA_ABI_VERSION;
+    g_data_shm->header.abi_size = sizeof(*g_data_shm);
+    g_data_shm->header.instance_id = 1;
+    g_data_shm->header.schedule_generation = 2;
+    g_data_shm->header.publication_generation = 2;
+    g_data_shm->header.n_pipeline_tasks = 3;
+    g_data_shm->header.max_pipeline_tasks = TIMPANI_DATA_MAX_TASKS;
+
+    g_data_shm->pipeline[0].execution_model = TIMPANI_DATA_EXEC_CBS;
+    g_data_shm->pipeline[0].num_out_edges = 1;
+    g_data_shm->pipeline[0].out_edges[0].dst_slot_idx = 1;
+    g_data_shm->pipeline[0].out_edges[0].bit_idx = 0;
+    g_data_shm->pipeline[1].required_mask = 1U;
+    g_data_shm->pipeline[1].execution_model = TIMPANI_DATA_EXEC_CBS;
+    g_data_shm->pipeline[1].num_out_edges = 1;
+    g_data_shm->pipeline[1].out_edges[0].dst_slot_idx = 2;
+    g_data_shm->pipeline[1].out_edges[0].bit_idx = 0;
+    g_data_shm->pipeline[2].required_mask = 1U;
+    g_data_shm->pipeline[2].execution_model = TIMPANI_DATA_EXEC_TT;
+
+    __atomic_store_n(&g_data_shm->header.magic, TIMPANI_DATA_MAGIC,
+                     __ATOMIC_RELEASE);
+}
+
+static void destroy_objects(void)
+{
+    if (g_data_shm && g_data_shm != MAP_FAILED)
+        munmap(g_data_shm, sizeof(*g_data_shm));
+    if (g_tt_shm && g_tt_shm != MAP_FAILED) munmap(g_tt_shm, sizeof(*g_tt_shm));
+    if (g_data_fd >= 0) close(g_data_fd);
+    if (g_tt_fd >= 0) close(g_tt_fd);
+    shm_unlink(TIMPANI_DATA_NAME);
+    shm_unlink(TIMPANI_TTSCHED_SHM_NAME);
+}
+
+static void* consumer_thread(void* argument)
+{
+    struct consumer_context* ctx = argument;
+    uint32_t token;
+
+    CHECK(prctl(PR_SET_NAME, ctx->name, 0, 0, 0) == 0);
+    ttsched_init();
+    atomic_store(&ctx->initialized, 1);
+    ctx->result = ttsched_wait_data(&token);
+    ctx->error_number = errno;
+    if (ctx->result == 0) {
+        CHECK(token == ctx->expected_token);
+        if (!ctx->wait_only) {
+            ctx->result = ttsched_signal_ready(token);
+            ctx->error_number = errno;
+        }
+    }
+    return NULL;
+}
+
+static void test_layout(void)
+{
+    CHECK(sizeof(struct timpani_data_shm) ==
+          sizeof(struct timpani_data_header) +
+              TIMPANI_DATA_MAX_TASKS * sizeof(struct timpani_data_slot));
+    CHECK(__atomic_always_lock_free(sizeof(uint64_t), 0));
+    CHECK(sizeof(struct timpani_data_slot) == 72);
+}
+
+static void test_source_and_successor(void)
+{
+    struct consumer_context fusion = {
+        .name = "fusion", .expected_token = 0, .wait_only = 0, .result = -999};
+    struct consumer_context sink = {
+        .name = "sink", .expected_token = 0, .wait_only = 0, .result = -999};
+    pthread_t fusion_thread;
+    pthread_t sink_thread;
+    uint32_t token = UINT32_MAX;
+
+    CHECK(prctl(PR_SET_NAME, "source", 0, 0, 0) == 0);
+    ttsched_init();
+    CHECK(pthread_create(&fusion_thread, NULL, consumer_thread, &fusion) == 0);
+    CHECK(pthread_create(&sink_thread, NULL, consumer_thread, &sink) == 0);
+    while (!atomic_load(&fusion.initialized) || !atomic_load(&sink.initialized))
+        usleep(100);
+    CHECK(ttsched_release_source("source", 0) == 0);
+    CHECK(ttsched_current_job_token(&token) == 0 && token == 0);
+    CHECK(ttsched_signal_ready(token) == 0);
+    CHECK(timpani_data_ld32(&g_data_shm->pipeline[1].dispatch_counter) == 1U);
+
+    CHECK(ttsched_release_source("source", 0) == -1);
+    CHECK(errno == EALREADY || errno == ESTALE);
+
+    CHECK(pthread_join(fusion_thread, NULL) == 0);
+    CHECK(fusion.result == 0);
+    CHECK(timpani_data_ready_sequence(
+              timpani_data_ld64(&g_data_shm->pipeline[2].ready_state)) == 1U);
+
+    CHECK(ttsched_shm_publish_release(g_tt_shm, 2, 123456789ULL) == 1U);
+    __atomic_store_n(&g_data_shm->pipeline[2].dispatch_counter, 1U,
+                     __ATOMIC_RELEASE);
+    CHECK(syscall(SYS_futex,
+                  (uint32_t*)&g_data_shm->pipeline[2].dispatch_counter,
+                  FUTEX_WAKE, 1, NULL, NULL, 0) >= 0);
+    CHECK(pthread_join(sink_thread, NULL) == 0);
+    if (sink.result != 0)
+        fprintf(stderr, "sink result=%d errno=%d\n", sink.result,
+                sink.error_number);
+    CHECK(sink.result == 0);
+}
+
+static void test_stale_pair(void)
+{
+    uint32_t token;
+
+    __atomic_store_n(&g_data_shm->header.schedule_generation, 4ULL,
+                     __ATOMIC_RELEASE);
+    CHECK(prctl(PR_SET_NAME, "fusion", 0, 0, 0) == 0);
+    ttsched_init();
+    CHECK(ttsched_wait_data(&token) == -1);
+    CHECK(errno == ESTALE);
+}
+
+static void test_source_authorization(void)
+{
+    uint32_t token = 1;
+
+    CHECK(prctl(PR_SET_NAME, "fusion", 0, 0, 0) == 0);
+    ttsched_init();
+    CHECK(ttsched_release_source("source", 2) == -1);
+    CHECK(errno == EACCES);
+    CHECK(token == 1);
+}
+
+int main(void)
+{
+    create_objects();
+    test_layout();
+    test_source_and_successor();
+    test_source_authorization();
+    test_stale_pair();
+    destroy_objects();
+    puts("sample-apps 009 protocol tests passed");
+    return 0;
+}

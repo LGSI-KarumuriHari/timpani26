@@ -85,6 +85,7 @@ RUN if [ "$TARGETARCH" = "amd64" ] || [ -z "$TARGETARCH" ]; then \
 
 # Copy built binary and shared library
 COPY --from=builder /sample-apps/build/sample_apps /sample-apps/
+COPY --from=builder /sample-apps/build/datatask /sample-apps/
 COPY --from=builder /sample-apps/build/libttsched.so /lib/
 
 ENTRYPOINT ["/sample-apps/sample_apps"]

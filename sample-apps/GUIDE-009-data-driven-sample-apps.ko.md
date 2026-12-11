@@ -182,7 +182,7 @@ timpani-data-sub  # terminal read-only Consumer
 --duration-s <n> | --count <n>
 --payload-slots <n>
 --stats-interval-ms <n>
---fault-mode <none|duplicate|stale|future|late-ready|overflow>
+--fault-mode <none|duplicate|stale|future|late-ready>
 ```
 
 `--expect-class`와 `--expect-deadline-us`는 scheduler class나 DAG를 설정하는 옵션이 아니다. O/N이 게시한 metadata와 CLI 기대값이 일치하는지 검사하는 assertion이다. `datatask`가 class, predecessor, SHM metadata를 직접 생성하거나 주입해서는 안 된다.

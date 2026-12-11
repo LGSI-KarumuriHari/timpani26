@@ -182,7 +182,7 @@ The following is the planned sample-app interface. Update the CLI if OI-DD-02 ch
 --duration-s <n> | --count <n>
 --payload-slots <n>
 --stats-interval-ms <n>
---fault-mode <none|duplicate|stale|future|late-ready|overflow>
+--fault-mode <none|duplicate|stale|future|late-ready>
 ```
 
 `--expect-class` and `--expect-deadline-us` do not configure the scheduler class or DAG. They are read-only assertions against metadata published by Timpani-O/N. `datatask` must not create or inject class, predecessor, or SHM metadata.

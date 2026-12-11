@@ -56,6 +56,11 @@ install(TARGETS
 # sample_apps program
 add_library(ttsched SHARED src/libttsched.c)
 target_include_directories(ttsched PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(ttsched PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+)
+target_compile_options(ttsched PRIVATE -Wall -Wextra -Werror)
 
 # Event (L2) connection library, feature 008: own object /timpani_evt.
 # timpani_evt.h is its public header; timpani_evt_shm*.h stay internal.
@@ -86,3 +91,31 @@ add_executable(evttask src/evttask.c)
 set_target_properties(evttask PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 target_compile_options(evttask PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(evttask PRIVATE timpani_evt pthread)
+
+# Data-Driven (feature 009) target verification app. The implementation lives
+# in libttsched beside the existing 011 mapping; 008 remains a separate target.
+add_executable(datatask src/datatask.c)
+set_target_properties(datatask PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_compile_options(datatask PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(datatask PRIVATE ttsched pthread)
+
+option(BUILD_TESTS "Build sample-app host tests" OFF)
+if(BUILD_TESTS)
+    enable_testing()
+    add_executable(test_timpani_data
+        tests/test_timpani_data.c
+        src/libttsched.c
+    )
+    set_target_properties(test_timpani_data PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+    )
+    target_include_directories(test_timpani_data PRIVATE src)
+    target_compile_options(test_timpani_data PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_timpani_data PRIVATE
+        TIMPANI_TTSCHED_SHM_NAME="/timpani_ttsched_test"
+        TIMPANI_DATA_NAME="/timpani_data_test"
+    )
+    target_link_libraries(test_timpani_data PRIVATE pthread)
+    add_test(NAME sample-apps-data-protocol COMMAND test_timpani_data)
+endif()

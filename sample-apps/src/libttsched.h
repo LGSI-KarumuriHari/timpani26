@@ -14,6 +14,9 @@
  * different value is paired with an incompatible daemon and must fail
  * loudly instead of silently skipping work. */
 #define TIMPANI_TTSCHED_VERSION 2U
+#ifndef TIMPANI_TTSCHED_SHM_NAME
+#define TIMPANI_TTSCHED_SHM_NAME "/timpani_ttsched"
+#endif
 #define TIMPANI_MAX_TASKS 32
 
 /**
@@ -78,6 +81,17 @@ void ttsched_init(void);
  * is not yet published or timpani-n is not running.
  */
 int ttsched_wait_next_period(void);
+
+/* DDR-009 Data-Driven Pipeline API. The 009 mapping is separate from the
+ * 011 /timpani_ttsched mapping and is attached lazily by ttsched_init(). */
+int ttsched_release_source(const char* task_name, uint32_t job_token);
+int ttsched_current_job_token(uint32_t* job_token);
+int ttsched_signal_ready(uint32_t job_token);
+int ttsched_wait_data(uint32_t* job_token);
+
+/* Read-only metadata used by sample/verification applications. The returned
+ * execution model comes from the immutable 009/N binding, not an app input. */
+int ttsched_data_metadata(uint16_t* execution_model, uint64_t* deadline_ns);
 
 #ifdef __cplusplus
 }
