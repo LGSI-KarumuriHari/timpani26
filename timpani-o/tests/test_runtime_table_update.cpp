@@ -1114,7 +1114,8 @@ TEST_F(Phase0Test, EnforcesTaskInfoExactBoundariesAndUtilizationLimit)
     EXPECT_EQ(Add(workload("W_ovl", "t_ovl", 10000, 7801, 10000)), -1);
     EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
 
-    // Exact valid boundaries: 1-byte IDs, max_dmiss=0, runtime==deadline, U_tt=0.780
+    // Exact valid boundaries: 1-byte IDs, max_dmiss=0, runtime==deadline,
+    // U_tt=0.780
     auto exact = workload("a", "b", 10000, 7800, 7800);
     exact.mutable_tasks(0)->set_max_dmiss(0);
     ASSERT_EQ(Add(exact), 0);
