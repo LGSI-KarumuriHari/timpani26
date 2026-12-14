@@ -3,6 +3,9 @@
 Step-by-step flow for running `mock_radar_producer` (L1 TT) and `fcw_consumer` (L2 CBS) under
 timpani-o / timpani-n, plus the commands to inject every anomaly.
 
+The run guide `doc/docs/run-guide-008-event-driven.md` has the same flow for `evttask` and this
+sample, with the log lines of target runs to compare against.
+
 `fcw_consumer` uses the Event API of `libtimpani_evt` (`sample-apps/src/timpani_evt.h`), the same
 contract as `sample-apps/src/evttask.c`: the SOME/IP receive handler posts one Event per alert
 (`timpani_evt_post`), and the worker `cbs_task` runs one Job per Event (`timpani_evt_wait`, work,
