@@ -100,12 +100,16 @@ static inline int timpani_event_probe_has_binding(
 static inline int timpani_event_probe_active(
     const struct timpani_event_probe* probe)
 {
-    if (!probe->shm) return 0;
-    if (!timpani_evt_shm_header_ok(probe->shm)) return 0;
-    if (probe->slot < 0 || probe->slot >= (int)TIMPANI_EVT_SLOTS) return 0;
-    return timpani_evt_ld32(&probe->shm->slots[probe->slot].active) != 0U &&
-           timpani_evt_shm_name_is(&probe->shm->slots[probe->slot],
-                                   probe->name);
+    int slot;
+
+    if (!probe->shm || !timpani_evt_shm_header_ok(probe->shm)) return 0;
+    slot = probe->slot;
+    if (slot < 0 || slot >= (int)TIMPANI_EVT_SLOTS ||
+        !timpani_evt_shm_name_is(&probe->shm->slots[slot], probe->name))
+        slot = timpani_evt_shm_find(probe->shm, probe->name);
+    if (slot < 0) return 0;
+    return timpani_evt_ld32(&probe->shm->slots[slot].active) != 0U &&
+           timpani_evt_shm_name_is(&probe->shm->slots[slot], probe->name);
 }
 
 /* Non-RT attach of the 011/009 pair for 008-side exclusion checks. */
@@ -167,11 +171,13 @@ static inline int timpani_data_probe_active(
     struct ttsched_snapshot snap;
     uint64_t data_gen;
     uint64_t instance;
+    int slot;
 
-    if (!probe->tt || !probe->data || probe->slot < 0) return 0;
+    if (!probe->tt || !probe->data) return 0;
     if (!ttsched_shm_read(probe->tt, probe->name, &snap) || !snap.valid ||
-        snap.idx != probe->slot)
+        snap.idx < 0)
         return 0;
+    slot = snap.idx;
     if (timpani_data_ld32(&probe->data->header.magic) != TIMPANI_DATA_MAGIC ||
         __atomic_load_n(&probe->data->header.abi_version, __ATOMIC_ACQUIRE) !=
             TIMPANI_DATA_ABI_VERSION ||
@@ -183,7 +189,7 @@ static inline int timpani_data_probe_active(
     return data_gen != 0ULL && (data_gen & 1ULL) == 0ULL && instance != 0ULL &&
            timpani_data_ld64(&probe->data->header.schedule_generation) ==
                (uint64_t)snap.generation &&
-           (uint32_t)probe->slot <
+           (uint32_t)slot <
                __atomic_load_n(&probe->data->header.n_pipeline_tasks,
                                __ATOMIC_ACQUIRE);
 }

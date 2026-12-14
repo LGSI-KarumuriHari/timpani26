@@ -46,9 +46,15 @@ struct consumer_context {
 
 struct tt_context {
     atomic_int initialized;
+    atomic_int snapshot_ready;
     int result;
     int error_number;
 };
+
+#ifdef TIMPANI_TEST_HOOKS
+void ttsched_test_set_wait_snapshot_hook(void (*hook)(void*), void* context);
+void ttsched_test_set_source_after_cas_hook(void (*hook)(void*), void* context);
+#endif
 
 static struct timpani_ttsched_shm* g_tt_shm;
 static struct timpani_data_shm* g_data_shm;
@@ -57,6 +63,28 @@ static int g_data_fd = -1;
 static struct timpani_evt_shm* g_evt_shm;
 static int g_evt_fd = -1;
 static atomic_int g_adapter_publish;
+
+static uint64_t monotonic_ns_test(void);
+
+static int wait_for_atomic(atomic_int* flag)
+{
+    const uint64_t deadline = monotonic_ns_test() + 2000000000ULL;
+
+    while (!atomic_load(flag)) {
+        if (monotonic_ns_test() >= deadline) return -1;
+        usleep(100);
+    }
+    return 0;
+}
+
+static int join_thread_bounded(pthread_t thread)
+{
+    struct timespec deadline;
+
+    CHECK(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
+    deadline.tv_sec += 2;
+    return pthread_timedjoin_np(thread, NULL, &deadline);
+}
 
 static uint64_t monotonic_ns_test(void)
 {
@@ -173,6 +201,57 @@ static void* authorized_adapter_thread(void* argument)
     return NULL;
 }
 
+static void invalidate_pair_after_source_cas(void* context);
+
+static void* provisional_adapter_thread(void* argument)
+{
+    struct consumer_context* ctx = argument;
+
+    CHECK(prctl(PR_SET_NAME, "provisional_adapter", 0, 0, 0) == 0);
+    ttsched_init();
+    ctx->result = ttsched_release_source("source", 1);
+    ctx->error_number = errno;
+    CHECK(ctx->result == -1 && ctx->error_number == ESTALE);
+    g_data_shm->pipeline[0].ready_state =
+        timpani_data_source_word(0, TIMPANI_DATA_SOURCE_STATE_FREE);
+    ctx->result = ttsched_release_source("source", 1);
+    ctx->error_number = errno;
+    return NULL;
+}
+
+static void* post_cas_adapter_thread(void* argument)
+{
+    struct consumer_context* ctx = argument;
+
+    CHECK(prctl(PR_SET_NAME, "post_cas_adapter", 0, 0, 0) == 0);
+    ttsched_init();
+#ifdef TIMPANI_TEST_HOOKS
+    ttsched_test_set_source_after_cas_hook(invalidate_pair_after_source_cas,
+                                           NULL);
+#endif
+    ctx->result = ttsched_release_source("source", 0);
+    ctx->error_number = errno;
+#ifdef TIMPANI_TEST_HOOKS
+    ttsched_test_set_source_after_cas_hook(NULL, NULL);
+#endif
+    __atomic_store_n(&g_data_shm->header.schedule_generation,
+                     __atomic_load_n(&g_tt_shm->generation, __ATOMIC_ACQUIRE),
+                     __ATOMIC_RELEASE);
+    g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
+    return NULL;
+}
+
+static void* read_only_adapter_thread(void* argument)
+{
+    struct consumer_context* ctx = argument;
+
+    CHECK(prctl(PR_SET_NAME, "read_adapter", 0, 0, 0) == 0);
+    ttsched_init();
+    ctx->result = ttsched_release_source("source", 0);
+    ctx->error_number = errno;
+    return NULL;
+}
+
 static void* late_adapter_thread(void* argument)
 {
     struct consumer_context* ctx = argument;
@@ -184,12 +263,22 @@ static void* late_adapter_thread(void* argument)
     return NULL;
 }
 
+static void ordinary_wait_snapshot_hook(void* context)
+{
+    struct tt_context* ctx = context;
+
+    atomic_store(&ctx->snapshot_ready, 1);
+}
+
 static void* ordinary_tt_thread(void* argument)
 {
     struct tt_context* ctx = argument;
 
     CHECK(prctl(PR_SET_NAME, "ordinary", 0, 0, 0) == 0);
     ttsched_init();
+#ifdef TIMPANI_TEST_HOOKS
+    ttsched_test_set_wait_snapshot_hook(ordinary_wait_snapshot_hook, ctx);
+#endif
     atomic_store(&ctx->initialized, 1);
     ctx->result = ttsched_wait_next_period();
     ctx->error_number = errno;
@@ -219,8 +308,8 @@ static void test_source_and_successor(void)
     ttsched_init();
     CHECK(pthread_create(&fusion_thread, NULL, consumer_thread, &fusion) == 0);
     CHECK(pthread_create(&sink_thread, NULL, consumer_thread, &sink) == 0);
-    while (!atomic_load(&fusion.initialized) || !atomic_load(&sink.initialized))
-        usleep(100);
+    CHECK(wait_for_atomic(&fusion.initialized) == 0);
+    CHECK(wait_for_atomic(&sink.initialized) == 0);
     CHECK(ttsched_release_source("source", 0) == 0);
     CHECK(ttsched_current_job_token(&token) == 0 && token == 0);
     CHECK(ttsched_signal_ready(token) == 0);
@@ -271,11 +360,11 @@ static void test_ordinary_tt_ignores_invalid_data(void)
     __atomic_store_n(&g_data_shm->header.schedule_generation, 0ULL,
                      __ATOMIC_RELEASE);
     CHECK(pthread_create(&thread, NULL, ordinary_tt_thread, &ctx) == 0);
-    while (!atomic_load(&ctx.initialized)) usleep(100);
+    CHECK(wait_for_atomic(&ctx.snapshot_ready) == 0);
     CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 333333333ULL) == 1U);
     CHECK(syscall(SYS_futex, (uint32_t*)&g_tt_shm->tasks[3].counter, FUTEX_WAKE,
                   1, NULL, NULL, 0) >= 0);
-    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(join_thread_bounded(thread) == 0);
     CHECK(ctx.result == 0);
     __atomic_store_n(&g_data_shm->header.schedule_generation, saved_generation,
                      __ATOMIC_RELEASE);
@@ -402,8 +491,7 @@ static void test_same_generation_role_publication(void)
 
     __atomic_store_n(&g_data_shm->header.magic, 0U, __ATOMIC_RELEASE);
     CHECK(pthread_create(&thread, NULL, ordinary_tt_thread, &ctx) == 0);
-    while (!atomic_load(&ctx.initialized)) usleep(100);
-    usleep(10000);
+    CHECK(wait_for_atomic(&ctx.snapshot_ready) == 0);
     g_data_shm->header.n_pipeline_tasks = 4;
     g_data_shm->header.schedule_generation = 2;
     g_data_shm->header.publication_generation = 2;
@@ -419,7 +507,7 @@ static void test_same_generation_role_publication(void)
     CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 555555555ULL) == 2U);
     CHECK(syscall(SYS_futex, (uint32_t*)&g_tt_shm->tasks[3].counter, FUTEX_WAKE,
                   1, NULL, NULL, 0) >= 0);
-    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(join_thread_bounded(thread) == 0);
     CHECK(ctx.result == 0);
     g_data_shm->header.n_pipeline_tasks = 3;
     g_data_shm->pipeline[3].ready_state = 0;
@@ -428,6 +516,7 @@ static void test_same_generation_role_publication(void)
 static void test_protocol_exclusion(void)
 {
     struct timpani_evt_event event;
+    uint32_t publishing;
     uint16_t model;
 
     g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
@@ -451,10 +540,13 @@ static void test_protocol_exclusion(void)
 
     CHECK(timpani_evt_shm_pin(g_evt_shm, 1, "source") == 0);
     CHECK(timpani_evt_shm_activate(g_evt_shm, 1, 1000, 0, 1, 1) == 0);
-    ttsched_init();
     CHECK(ttsched_wait_next_period() == -1);
     CHECK(errno == EEXIST);
+    publishing = ttsched_shm_begin_publish(g_tt_shm);
     timpani_evt_init();
+    CHECK(ttsched_shm_end_publish(g_tt_shm, publishing) == 4U);
+    __atomic_store_n(&g_data_shm->header.schedule_generation, 4ULL,
+                     __ATOMIC_RELEASE);
     CHECK(timpani_evt_wait(&event) == TIMPANI_EVT_E_STATE);
 
     ttsched_init();
@@ -471,12 +563,11 @@ static void test_role_reclassification(void)
     pthread_t thread;
 
     CHECK(pthread_create(&thread, NULL, ordinary_tt_thread, &ctx) == 0);
-    while (!atomic_load(&ctx.initialized)) usleep(100);
-    usleep(10000);
+    CHECK(wait_for_atomic(&ctx.snapshot_ready) == 0);
     publishing = ttsched_shm_begin_publish(g_tt_shm);
     g_data_shm->header.n_pipeline_tasks = 4;
-    g_data_shm->header.schedule_generation = 4;
-    g_data_shm->header.publication_generation = 4;
+    g_data_shm->header.schedule_generation = 6;
+    g_data_shm->header.publication_generation = 6;
     g_data_shm->pipeline[3].execution_model = TIMPANI_DATA_EXEC_TT;
     g_data_shm->pipeline[3].num_out_edges = 1;
     g_data_shm->pipeline[3].required_mask = 0;
@@ -484,15 +575,59 @@ static void test_role_reclassification(void)
     g_data_shm->pipeline[3].out_edges[0].bit_idx = 0;
     g_data_shm->pipeline[3].ready_state =
         timpani_data_source_word(1, TIMPANI_DATA_SOURCE_STATE_FREE);
-    CHECK(ttsched_shm_end_publish(g_tt_shm, publishing) == 4U);
+    CHECK(ttsched_shm_end_publish(g_tt_shm, publishing) == 6U);
     CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 444444444ULL) == 3U);
     CHECK(syscall(SYS_futex, (uint32_t*)&g_tt_shm->tasks[3].counter, FUTEX_WAKE,
                   1, NULL, NULL, 0) >= 0);
-    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(join_thread_bounded(thread) == 0);
     CHECK(ctx.result == -1);
     if (ctx.error_number != ESTALE)
         fprintf(stderr, "role refresh errno=%d\n", ctx.error_number);
     CHECK(ctx.error_number == ESTALE);
+}
+
+static void invalidate_pair_after_source_cas(void* context)
+{
+    (void)context;
+    __atomic_store_n(&g_data_shm->header.schedule_generation, 0ULL,
+                     __ATOMIC_RELEASE);
+}
+
+static void test_release_authorization_commit_and_liveness(void)
+{
+    struct consumer_context provisional = {.result = -999};
+    struct consumer_context post_cas = {.result = -999};
+    pthread_t provisional_thread;
+    pthread_t post_cas_thread;
+
+    g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
+    CHECK(pthread_create(&provisional_thread, NULL, provisional_adapter_thread,
+                         &provisional) == 0);
+    CHECK(join_thread_bounded(provisional_thread) == 0);
+    CHECK(provisional.result == -1);
+    CHECK(provisional.error_number == ENOTSUP);
+
+    g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
+    CHECK(pthread_create(&post_cas_thread, NULL, post_cas_adapter_thread,
+                         &post_cas) == 0);
+    CHECK(join_thread_bounded(post_cas_thread) == 0);
+    CHECK(post_cas.result == -1);
+    CHECK(post_cas.error_number == ESTALE);
+}
+
+static void test_read_only_lazy_release(void)
+{
+    struct consumer_context adapter = {.result = -999};
+    pthread_t thread;
+
+    g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
+    CHECK(fchmod(g_data_fd, 0440) == 0);
+    CHECK(pthread_create(&thread, NULL, read_only_adapter_thread, &adapter) ==
+          0);
+    CHECK(join_thread_bounded(thread) == 0);
+    CHECK(adapter.result == -1);
+    CHECK(adapter.error_number == EACCES);
+    CHECK(fchmod(g_data_fd, 0660) == 0);
 }
 
 static void test_source_authorization(void)
@@ -508,7 +643,7 @@ static void test_source_authorization(void)
     atomic_store(&g_adapter_publish, 0);
     CHECK(pthread_create(&authorized_thread, NULL, authorized_adapter_thread,
                          &authorized) == 0);
-    while (!atomic_load(&authorized.initialized)) usleep(100);
+    CHECK(wait_for_atomic(&authorized.initialized) == 0);
     __atomic_store_n(&g_data_shm->header.magic, TIMPANI_DATA_MAGIC,
                      __ATOMIC_RELEASE);
     atomic_store(&g_adapter_publish, 1);
@@ -531,6 +666,8 @@ int main(void)
     test_ordinary_tt_ignores_invalid_data();
     test_pending_tt_source();
     test_invalid_arguments_and_mask();
+    test_release_authorization_commit_and_liveness();
+    test_read_only_lazy_release();
     test_source_authorization();
     test_stale_pair();
     test_initial_publication_is_retryable();

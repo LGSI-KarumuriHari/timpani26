@@ -79,6 +79,12 @@ static __thread enum {
 } g_data_role;
 static __thread struct timpani_tt_completion g_job;
 static __thread uint64_t g_tt_wait_deadline_ns;
+#ifdef TIMPANI_TEST_HOOKS
+static __thread void (*g_test_wait_snapshot_hook)(void*);
+static __thread void* g_test_wait_snapshot_context;
+static __thread void (*g_test_source_after_cas_hook)(void*);
+static __thread void* g_test_source_after_cas_context;
+#endif
 static int g_version_skew_reported;
 
 /* A valid magic with a foreign protocol version means the mapped object was
@@ -104,6 +110,20 @@ static void report_version_skew(const volatile struct timpani_ttsched_shm* shm,
 _Static_assert(TIMPANI_TT_COMPLETE_OP ==
                    (FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG),
                "TT completion must use a private futex wake");
+
+#ifdef TIMPANI_TEST_HOOKS
+void ttsched_test_set_wait_snapshot_hook(void (*hook)(void*), void* context)
+{
+    g_test_wait_snapshot_hook = hook;
+    g_test_wait_snapshot_context = context;
+}
+
+void ttsched_test_set_source_after_cas_hook(void (*hook)(void*), void* context)
+{
+    g_test_source_after_cas_hook = hook;
+    g_test_source_after_cas_context = context;
+}
+#endif
 
 static void load_task_name(void)
 {
@@ -474,6 +494,10 @@ static int ttsched_wait_next_period_internal(void)
     }
 
     data_refresh_binding(&snap);
+#ifdef TIMPANI_TEST_HOOKS
+    if (g_test_wait_snapshot_hook)
+        g_test_wait_snapshot_hook(g_test_wait_snapshot_context);
+#endif
 
     /* A 009 L1 Source can be released before this call snapshots the 011
      * counter. Consume that already-pending paired release without changing
@@ -685,21 +709,25 @@ static int data_pair_alive(uint64_t expected_data_gen,
     return 0;
 }
 
-static int data_authorize_named_target(uint32_t slot, uint64_t instance,
+static int data_preflight_named_target(uint32_t slot, uint64_t instance,
                                        uint64_t data_generation,
-                                       uint32_t tt_generation)
+                                       uint32_t tt_generation,
+                                       struct data_target_binding* provisional)
 {
-    struct data_target_binding* binding = &g_target_bindings[slot];
+    const struct data_target_binding* binding = &g_target_bindings[slot];
     volatile struct timpani_data_slot* target;
     uint64_t ready;
     uint32_t dispatch;
 
-    if (slot >= TIMPANI_DATA_MAX_TASKS) return data_fail(EINVAL);
+    if (slot >= TIMPANI_DATA_MAX_TASKS || !provisional)
+        return data_fail(EINVAL);
     if (binding->authorized && binding->slot == slot &&
         binding->instance == instance &&
         binding->publication_generation == data_generation &&
-        binding->tt_generation == tt_generation)
+        binding->tt_generation == tt_generation) {
+        *provisional = *binding;
         return 0;
+    }
 
     target = &g_data_shm->pipeline[slot];
     ready = timpani_data_ld64(&target->ready_state);
@@ -709,19 +737,31 @@ static int data_authorize_named_target(uint32_t slot, uint64_t instance,
         (ready != 0ULL || dispatch != 0U))
         return data_fail(ENOTSUP);
 
-    binding->instance = instance;
-    binding->publication_generation = data_generation;
-    binding->tt_generation = tt_generation;
-    binding->slot = slot;
-    binding->authorized = 1;
+    memset(provisional, 0, sizeof(*provisional));
+    provisional->instance = instance;
+    provisional->publication_generation = data_generation;
+    provisional->tt_generation = tt_generation;
+    provisional->slot = slot;
     return 0;
+}
+
+static void data_commit_named_target(
+    const struct data_target_binding* provisional)
+{
+    struct data_target_binding* binding;
+
+    if (!provisional || provisional->slot >= TIMPANI_DATA_MAX_TASKS) return;
+    binding = &g_target_bindings[provisional->slot];
+    *binding = *provisional;
+    binding->authorized = 1;
 }
 
 static int data_read_stable_pair_named(const char* name,
                                        struct ttsched_snapshot* tt_snapshot,
                                        uint32_t* data_slot,
                                        uint64_t* data_generation,
-                                       uint64_t* instance_id)
+                                       uint64_t* instance_id,
+                                       struct data_target_binding* provisional)
 {
     volatile struct timpani_data_header* header;
     uint64_t data_gen;
@@ -791,8 +831,9 @@ static int data_read_stable_pair_named(const char* name,
             return data_fail(ESTALE);
     }
     data_note_instance(inst);
-    if (data_authorize_named_target((uint32_t)tt_snapshot->idx, inst, data_gen,
-                                    tt_snapshot->generation) != 0)
+    if (provisional &&
+        data_preflight_named_target((uint32_t)tt_snapshot->idx, inst, data_gen,
+                                    tt_snapshot->generation, provisional) != 0)
         return -1;
     if (data_slot) *data_slot = (uint32_t)tt_snapshot->idx;
     if (data_generation) *data_generation = data_gen;
@@ -802,23 +843,26 @@ static int data_read_stable_pair_named(const char* name,
 
 static int data_guard_enter_named(const char* name,
                                   struct ttsched_snapshot* snap, uint32_t* slot,
-                                  uint64_t* data_gen, uint64_t* instance)
+                                  uint64_t* data_gen, uint64_t* instance,
+                                  struct data_target_binding* provisional)
 {
     uint64_t expected_data_gen;
     uint64_t expected_instance;
     uint32_t expected_tt_gen;
 
-    if (data_read_stable_pair_named(name, snap, slot, data_gen, instance) != 0)
+    if (data_read_stable_pair_named(name, snap, slot, data_gen, instance,
+                                    provisional) != 0)
         return -1;
+    if (!g_data_writable) return data_fail(EACCES);
     expected_tt_gen = snap->generation;
     expected_data_gen = *data_gen;
     expected_instance = *instance;
     if (timpani_data_commit_enter((struct timpani_data_shm*)g_data_shm) != 0)
         return data_fail(ESTALE);
-    if (data_read_stable_pair_named(name, snap, slot, data_gen, instance) !=
-            0 ||
-        snap->generation != expected_tt_gen || *data_gen != expected_data_gen ||
-        *instance != expected_instance ||
+    if (data_read_stable_pair_named(name, snap, slot, data_gen, instance,
+                                    provisional) != 0 ||
+        !g_data_writable || snap->generation != expected_tt_gen ||
+        *data_gen != expected_data_gen || *instance != expected_instance ||
         !ttsched_shm_read_validate(g_shm, snap->generation)) {
         data_guard_exit((struct timpani_data_shm*)g_data_shm);
         return data_fail(ESTALE);
@@ -942,6 +986,7 @@ int ttsched_release_source(const char* task_name, uint32_t job_token)
 {
     volatile struct timpani_data_slot* slot;
     struct ttsched_snapshot snap;
+    struct data_target_binding provisional = {0};
     uint64_t data_gen;
     uint64_t inst;
     uint32_t idx;
@@ -954,11 +999,9 @@ int ttsched_release_source(const char* task_name, uint32_t job_token)
         return data_fail(EINVAL);
     if (timpani_event_probe_has_binding(&g_event_probe, task_name))
         return data_fail(EEXIST);
-    if (!g_data_writable && g_data_init_errno != ENOENT &&
-        g_data_init_errno != EAGAIN)
-        return data_fail(EACCES);
     g_data_allow_attach_retry = 1;
-    if (data_guard_enter_named(task_name, &snap, &idx, &data_gen, &inst) != 0) {
+    if (data_guard_enter_named(task_name, &snap, &idx, &data_gen, &inst,
+                               &provisional) != 0) {
         g_data_allow_attach_retry = 0;
         return -1;
     }
@@ -996,6 +1039,26 @@ int ttsched_release_source(const char* task_name, uint32_t job_token)
         next = timpani_data_source_word(job_token,
                                         TIMPANI_DATA_SOURCE_STATE_PUBLISHED);
         if (timpani_data_cas64(&slot->ready_state, &old, next)) {
+#ifdef TIMPANI_TEST_HOOKS
+            if (g_test_source_after_cas_hook)
+                g_test_source_after_cas_hook(g_test_source_after_cas_context);
+#endif
+            struct ttsched_snapshot closing;
+            uint64_t closing_data_gen;
+            uint64_t closing_instance;
+            uint32_t closing_slot;
+
+            if (data_read_stable_pair_named(task_name, &closing, &closing_slot,
+                                            &closing_data_gen,
+                                            &closing_instance, NULL) != 0 ||
+                closing.idx != snap.idx ||
+                closing.generation != snap.generation || closing_slot != idx ||
+                closing_data_gen != data_gen || closing_instance != inst ||
+                !ttsched_shm_read_validate(g_shm, snap.generation)) {
+                result = data_fail(ESTALE);
+                goto out;
+            }
+            data_commit_named_target(&provisional);
             result = 0;
             goto out;
         }

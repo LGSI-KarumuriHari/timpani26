@@ -117,6 +117,7 @@ if(BUILD_TESTS)
         TIMPANI_TTSCHED_SHM_NAME="/timpani_ttsched_test"
         TIMPANI_DATA_NAME="/timpani_data_test"
         TIMPANI_EVT_SHM_PATH="/timpani_evt_test"
+        TIMPANI_TEST_HOOKS=1
     )
     target_link_libraries(test_timpani_data PRIVATE pthread)
     add_test(NAME sample-apps-data-protocol COMMAND test_timpani_data)
