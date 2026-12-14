@@ -88,6 +88,8 @@ int ttsched_release_source(const char* task_name, uint32_t job_token);
 int ttsched_current_job_token(uint32_t* job_token);
 int ttsched_signal_ready(uint32_t job_token);
 int ttsched_wait_data(uint32_t* job_token);
+int ttsched_wait_data_until(uint32_t* job_token,
+                            uint64_t deadline_monotonic_ns);
 
 /* Read-only metadata used by sample/verification applications. The returned
  * execution model comes from the immutable 009/N binding, not an app input. */

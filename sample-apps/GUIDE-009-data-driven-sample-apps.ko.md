@@ -169,7 +169,7 @@ timpani-data-sub  # terminal read-only Consumer
 
 ## 6. `datatask` 실행 방식
 
-아래 option은 009 sample 구현 계획의 예시 interface다. 구현 승인 시 이름이 바뀌면 CLI를 갱신한다.
+아래 option은 구현된 009 sample interface다.
 
 ```text
 --name <task-name>
@@ -181,11 +181,14 @@ timpani-data-sub  # terminal read-only Consumer
 --source-id <numeric>
 --duration-s <n> | --count <n>
 --payload-slots <n>
+--payload-name <posix-shm-name>
 --stats-interval-ms <n>
 --fault-mode <none|duplicate|stale|future|late-ready>
 ```
 
 `--expect-class`와 `--expect-deadline-us`는 scheduler class나 DAG를 설정하는 옵션이 아니다. O/N이 게시한 metadata와 CLI 기대값이 일치하는지 검사하는 assertion이다. `datatask`가 class, predecessor, SHM metadata를 직접 생성하거나 주입해서는 안 된다.
+
+payload는 009 ABI에 추가하지 않는다. Source와 중간 Producer가 `--payload-name`의 application-owned POSIX SHM에 token별 slot을 기록하며 terminal Sink는 읽기만 한다. 기본 object 이름은 `/timpani_data_payload`이며, 체인의 모든 process가 동일한 이름과 slot count를 사용해야 한다. `--duration-s`를 쓰는 Consumer는 절대 deadline 기반 bounded wait로 종료한다.
 
 ## 7. 기본 4-Task 실행 예시
 

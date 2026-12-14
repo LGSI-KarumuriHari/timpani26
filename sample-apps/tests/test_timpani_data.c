@@ -192,6 +192,49 @@ static void test_stale_pair(void)
     CHECK(errno == ESTALE);
 }
 
+static void test_pending_tt_source(void)
+{
+    uint32_t token;
+
+    g_data_shm->pipeline[0].execution_model = TIMPANI_DATA_EXEC_TT;
+    g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
+    g_data_shm->pipeline[1].ready_state = 0;
+    g_data_shm->pipeline[1].dispatch_counter = 0;
+    CHECK(prctl(PR_SET_NAME, "source", 0, 0, 0) == 0);
+    ttsched_init();
+    g_data_shm->pipeline[0].ready_state =
+        timpani_data_source_word(0, TIMPANI_DATA_SOURCE_STATE_PUBLISHED);
+    CHECK(ttsched_shm_publish_release(g_tt_shm, 0, 222222222ULL) == 1U);
+    CHECK(ttsched_wait_next_period() == 0);
+    CHECK(ttsched_current_job_token(&token) == 0);
+    CHECK(token == 0U);
+    CHECK(ttsched_signal_ready(token) == 0);
+}
+
+static void test_invalid_arguments_and_mask(void)
+{
+    uint32_t token = 1;
+    uint64_t before;
+
+    CHECK(prctl(PR_SET_NAME, "source", 0, 0, 0) == 0);
+    g_data_shm->pipeline[0].execution_model = TIMPANI_DATA_EXEC_CBS;
+    g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
+    ttsched_init();
+    CHECK(ttsched_release_source(NULL, 0) == -1);
+    CHECK(errno == EINVAL);
+    before = timpani_data_ld64(&g_data_shm->pipeline[1].ready_state);
+    g_data_shm->pipeline[1].required_mask |= 0x10000U;
+    if (ttsched_release_source("source", 0) != 0) {
+        fprintf(stderr, "release mask test failed: errno=%d\n", errno);
+        exit(1);
+    }
+    CHECK(ttsched_current_job_token(&token) == 0);
+    CHECK(ttsched_signal_ready(token) == -1);
+    CHECK(errno == EINVAL);
+    CHECK(timpani_data_ld64(&g_data_shm->pipeline[1].ready_state) == before);
+    g_data_shm->pipeline[1].required_mask &= ~0x10000U;
+}
+
 static void test_source_authorization(void)
 {
     uint32_t token = 1;
@@ -208,6 +251,8 @@ int main(void)
     create_objects();
     test_layout();
     test_source_and_successor();
+    test_pending_tt_source();
+    test_invalid_arguments_and_mask();
     test_source_authorization();
     test_stale_pair();
     destroy_objects();

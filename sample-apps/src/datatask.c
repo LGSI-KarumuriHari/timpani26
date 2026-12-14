@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <fcntl.h>
 #include <getopt.h>
 #include <inttypes.h>
 #include <pthread.h>
@@ -11,7 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -27,6 +30,9 @@
 #define MAX_TIME_US 10000000ULL
 #define MAX_DURATION_S 86400ULL
 #define MAX_COUNT 1000000000ULL
+#define PAYLOAD_MAGIC 0x5041594cU
+#define PAYLOAD_VERSION 1U
+#define PAYLOAD_MAX_SLOTS 1024U
 
 enum data_role { ROLE_SOURCE, ROLE_SUCCESSOR, ROLE_SINK };
 enum data_class { CLASS_TT, CLASS_CBS };
@@ -39,8 +45,25 @@ enum fault_mode {
     FAULT_OVERFLOW,
 };
 
+struct payload_slot {
+    uint32_t version;
+    uint32_t token;
+    uint64_t producer_id;
+    uint64_t value;
+    uint64_t checksum;
+};
+
+struct payload_object {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t slot_count;
+    uint32_t reserved;
+    struct payload_slot slots[PAYLOAD_MAX_SLOTS];
+};
+
 struct options {
     const char* name;
+    const char* payload_name;
     enum data_role role;
     enum data_class expected_class;
     uint64_t period_us;
@@ -77,8 +100,12 @@ static struct options g_options = {
     .period_us = DEFAULT_PERIOD_US,
     .work_us = DEFAULT_WORK_US,
     .payload_slots = 2,
+    .payload_name = "/timpani_data_payload",
     .stats_interval_ms = 1000,
 };
+
+static struct payload_object* g_payload;
+static int g_payload_fd = -1;
 
 static uint64_t clock_ns(clockid_t id)
 {
@@ -100,10 +127,10 @@ static void sleep_ns(uint64_t delay_ns)
 
 static void burn_ns(uint64_t duration_ns)
 {
-    const uint64_t until = clock_ns(CLOCK_MONOTONIC) + duration_ns;
+    const uint64_t until = clock_ns(CLOCK_THREAD_CPUTIME_ID) + duration_ns;
     volatile uint64_t value = 0;
 
-    while (clock_ns(CLOCK_MONOTONIC) < until) value = value * 33U + 17U;
+    while (clock_ns(CLOCK_THREAD_CPUTIME_ID) < until) value = value * 33U + 17U;
     (void)value;
 }
 
@@ -194,7 +221,8 @@ static void usage(const char* argv0)
             "deadline\n"
             "  --source-id N              payload source id\n"
             "  --duration-s N | --count N stop condition\n"
-            "  --payload-slots N          local payload pattern slot count\n"
+            "  --payload-slots N          application payload slot count\n"
+            "  --payload-name /name       application-owned POSIX SHM name\n"
             "  --stats-interval-ms N      statistics interval\n"
             "  --fault-mode MODE          duplicate|stale|future|late-ready\n",
             argv0);
@@ -213,6 +241,7 @@ static int parse_options(int argc, char** argv)
         {"duration-s", required_argument, NULL, 's'},
         {"count", required_argument, NULL, 'k'},
         {"payload-slots", required_argument, NULL, 'l'},
+        {"payload-name", required_argument, NULL, 'P'},
         {"stats-interval-ms", required_argument, NULL, 'm'},
         {"fault-mode", required_argument, NULL, 'f'},
         {"help", no_argument, NULL, 'h'},
@@ -220,7 +249,7 @@ static int parse_options(int argc, char** argv)
     };
     int option;
 
-    while ((option = getopt_long(argc, argv, "n:r:c:p:w:d:i:s:k:l:m:f:h",
+    while ((option = getopt_long(argc, argv, "n:r:c:p:w:d:i:s:k:l:P:m:f:h",
                                  long_options, NULL)) != -1) {
         switch (option) {
             case 'n':
@@ -262,8 +291,13 @@ static int parse_options(int argc, char** argv)
                     return -1;
                 break;
             case 'l':
-                if (parse_u64(optarg, 1, 1024, &g_options.payload_slots) != 0)
+                if (parse_u64(optarg, 1, PAYLOAD_MAX_SLOTS,
+                              &g_options.payload_slots) != 0)
                     return -1;
+                break;
+            case 'P':
+                if (!optarg || optarg[0] != '/') return -1;
+                g_options.payload_name = optarg;
                 break;
             case 'm':
                 if (parse_u64(optarg, 1, 600000,
@@ -285,6 +319,105 @@ static int parse_options(int argc, char** argv)
     return optind == argc ? 0 : -1;
 }
 
+static uint64_t payload_checksum(uint32_t token, uint64_t producer_id,
+                                 uint64_t value)
+{
+    uint64_t hash = UINT64_C(1469598103934665603);
+
+    hash = (hash ^ token) * UINT64_C(1099511628211);
+    hash = (hash ^ producer_id) * UINT64_C(1099511628211);
+    return (hash ^ value) * UINT64_C(1099511628211);
+}
+
+static int init_payload_object(void)
+{
+    int flags = g_options.role == ROLE_SINK ? O_RDONLY : O_RDWR | O_CREAT;
+    int created = 0;
+
+    g_payload_fd = shm_open(g_options.payload_name, flags, 0660);
+    if (g_payload_fd < 0 && g_options.role != ROLE_SINK && errno == EACCES) {
+        return -1;
+    }
+    if (g_payload_fd < 0) return -1;
+    if (g_options.role != ROLE_SINK) {
+        struct stat status;
+        if (fstat(g_payload_fd, &status) != 0) return -1;
+        if (status.st_size == 0) {
+            created = 1;
+            if (ftruncate(g_payload_fd, sizeof(struct payload_object)) != 0)
+                return -1;
+        }
+        if (status.st_size != 0 &&
+            status.st_size != (off_t)sizeof(struct payload_object))
+            return -1;
+    }
+    g_payload =
+        mmap(NULL, sizeof(struct payload_object),
+             g_options.role == ROLE_SINK ? PROT_READ : PROT_READ | PROT_WRITE,
+             MAP_SHARED, g_payload_fd, 0);
+    if (g_payload == MAP_FAILED) return -1;
+    if (created) {
+        memset(g_payload, 0, sizeof(*g_payload));
+        g_payload->version = PAYLOAD_VERSION;
+        g_payload->slot_count = (uint32_t)g_options.payload_slots;
+        __atomic_store_n(&g_payload->magic, PAYLOAD_MAGIC, __ATOMIC_RELEASE);
+    } else if (__atomic_load_n(&g_payload->magic, __ATOMIC_ACQUIRE) !=
+                   PAYLOAD_MAGIC ||
+               g_payload->version != PAYLOAD_VERSION ||
+               g_payload->slot_count == 0U ||
+               g_payload->slot_count > PAYLOAD_MAX_SLOTS) {
+        return -1;
+    }
+    return 0;
+}
+
+static int publish_payload(uint32_t token)
+{
+    const uint32_t slot_index =
+        (token * 31U + (uint32_t)g_options.source_id) % g_payload->slot_count;
+    volatile struct payload_slot* slot = &g_payload->slots[slot_index];
+    const uint64_t value =
+        ((uint64_t)token << 32) | (uint32_t)g_options.source_id;
+
+    __atomic_store_n(&slot->version, 0U, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&slot->token, token, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&slot->producer_id, g_options.source_id, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&slot->value, value, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&slot->checksum,
+                     payload_checksum(token, g_options.source_id, value),
+                     __ATOMIC_SEQ_CST);
+    __atomic_store_n(&slot->version, 1U, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static int validate_payload(uint32_t token)
+{
+    uint32_t i;
+    uint32_t valid = 0;
+
+    for (i = 0; i < g_payload->slot_count; ++i) {
+        volatile struct payload_slot* slot = &g_payload->slots[i];
+        uint32_t version_before =
+            __atomic_load_n(&slot->version, __ATOMIC_SEQ_CST);
+        uint32_t stored_token;
+        uint64_t producer_id;
+        uint64_t value;
+        uint64_t checksum;
+        uint32_t version_after;
+
+        if ((version_before & 1U) == 0U) continue;
+        stored_token = __atomic_load_n(&slot->token, __ATOMIC_SEQ_CST);
+        producer_id = __atomic_load_n(&slot->producer_id, __ATOMIC_SEQ_CST);
+        value = __atomic_load_n(&slot->value, __ATOMIC_SEQ_CST);
+        checksum = __atomic_load_n(&slot->checksum, __ATOMIC_SEQ_CST);
+        version_after = __atomic_load_n(&slot->version, __ATOMIC_SEQ_CST);
+        if (version_before == version_after && stored_token == token &&
+            checksum == payload_checksum(token, producer_id, value))
+            ++valid;
+    }
+    return valid > 0U ? 0 : -1;
+}
+
 static void record_latency(struct stats* stats, uint64_t latency_ns)
 {
     if (stats->min_ns == 0 || latency_ns < stats->min_ns)
@@ -302,9 +435,11 @@ static int should_stop(const struct stats* stats, uint64_t started_ns)
     return 0;
 }
 
-static int wait_for_token(uint32_t* token)
+static int wait_for_token(uint32_t* token, uint64_t deadline_monotonic_ns)
 {
-    int rc = ttsched_wait_data(token);
+    int rc = deadline_monotonic_ns
+                 ? ttsched_wait_data_until(token, deadline_monotonic_ns)
+                 : ttsched_wait_data(token);
 
     if (rc == 0) return 0;
     if (errno == EOVERFLOW || errno == ENOTSUP || errno == ESTALE ||
@@ -340,15 +475,14 @@ static int validate_expected_deadline(uint64_t published_deadline_ns)
 static int process_job(struct stats* stats, uint32_t token)
 {
     const uint64_t started = clock_ns(CLOCK_MONOTONIC);
-    uint64_t pattern = ((uint64_t)token << 32) | g_options.source_id;
 
-    if (g_options.role == ROLE_SOURCE || g_options.payload_slots != 0) {
-        volatile uint64_t* payload = &pattern;
-        (void)payload;
-    }
     if (g_options.fault == FAULT_LATE_READY)
         sleep_ns(g_options.work_us * NS_PER_US);
     burn_ns(g_options.work_us * NS_PER_US);
+    if (g_options.role != ROLE_SINK && publish_payload(token) != 0) {
+        ++stats->payload_errors;
+        return -1;
+    }
 
     if (g_options.role != ROLE_SINK) {
         uint32_t signal_token = token;
@@ -400,10 +534,13 @@ static int run_cbs_source(struct stats* stats, uint64_t started_ns)
         if (process_job(stats, token) != 0) return -1;
         token = (uint32_t)(token + 1U);
         next += g_options.period_us * NS_PER_US;
-        if (next > clock_ns(CLOCK_MONOTONIC))
-            sleep_ns(next - clock_ns(CLOCK_MONOTONIC));
-        else
-            next = clock_ns(CLOCK_MONOTONIC);
+        {
+            const uint64_t now = clock_ns(CLOCK_MONOTONIC);
+            if (next > now)
+                sleep_ns(next - now);
+            else
+                next = now;
+        }
     }
     return 0;
 }
@@ -445,9 +582,17 @@ static int run_consumer(struct stats* stats, uint64_t started_ns)
         errno = EINVAL;
         return -1;
     }
+    const uint64_t stop_deadline_ns =
+        g_options.duration_s ? started_ns + g_options.duration_s * NS_PER_SEC
+                             : 0;
     while (!should_stop(stats, started_ns)) {
         uint32_t token;
-        if (wait_for_token(&token) != 0) return -1;
+        if (wait_for_token(&token, stop_deadline_ns) != 0) {
+            if (errno == EAGAIN && stop_deadline_ns &&
+                clock_ns(CLOCK_MONOTONIC) >= stop_deadline_ns)
+                return 0;
+            return -1;
+        }
         if (g_options.expected_deadline_us && actual_class == CLASS_TT) {
             if (ttsched_data_metadata(&actual_class, &published_deadline_ns) !=
                     0 ||
@@ -455,6 +600,10 @@ static int run_consumer(struct stats* stats, uint64_t started_ns)
                 return -1;
         }
         ++stats->waited;
+        if (validate_payload(token) != 0) {
+            ++stats->payload_errors;
+            return -1;
+        }
         if (process_job(stats, token) != 0) return -1;
     }
     return 0;
@@ -466,15 +615,14 @@ static void print_summary(const struct stats* stats)
            " signaled=%" PRIu64 " waited=%" PRIu64 " completed=%" PRIu64
            " duplicate=%" PRIu64 " stale=%" PRIu64 " future=%" PRIu64
            " overflow=%" PRIu64 " payload_errors=%" PRIu64 " min_ns=%" PRIu64
-           " p50_ns=%" PRIu64 " p95_ns=%" PRIu64 " p99_ns=%" PRIu64
-           " max_ns=%" PRIu64 " errno=%d\n",
+           " mean_ns=%" PRIu64 " max_ns=%" PRIu64 " errno=%d\n",
            role_name(g_options.role), class_name(g_options.expected_class),
            stats->released, stats->claimed, stats->signaled, stats->waited,
            stats->completed, stats->duplicate_errors, stats->stale_errors,
            stats->future_errors, stats->overflow_errors, stats->payload_errors,
            stats->min_ns,
            stats->completed ? stats->total_ns / stats->completed : 0,
-           stats->max_ns, stats->max_ns, stats->max_ns, errno);
+           stats->max_ns, errno);
 }
 
 int main(int argc, char** argv)
@@ -489,9 +637,13 @@ int main(int argc, char** argv)
     }
     if (pthread_setname_np(pthread_self(), g_options.name) != 0) return 2;
     ttsched_init();
+    if (init_payload_object() != 0) return 2;
     started_ns = clock_ns(CLOCK_MONOTONIC);
     rc = g_options.role == ROLE_SOURCE ? run_source(&stats, started_ns)
                                        : run_consumer(&stats, started_ns);
     print_summary(&stats);
+    if (g_payload && g_payload != MAP_FAILED)
+        munmap(g_payload, sizeof(struct payload_object));
+    if (g_payload_fd >= 0) close(g_payload_fd);
     return rc == 0 ? 0 : 1;
 }

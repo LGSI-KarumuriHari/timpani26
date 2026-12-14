@@ -169,7 +169,7 @@ Read/write permission on `/timpani_data` must not automatically grant write perm
 
 ## 6. Running `datatask`
 
-The following is the planned sample-app interface. Update the CLI if OI-DD-02 changes the approved names.
+The following is the implemented sample-app interface.
 
 ```text
 --name <task-name>
@@ -181,11 +181,14 @@ The following is the planned sample-app interface. Update the CLI if OI-DD-02 ch
 --source-id <numeric>
 --duration-s <n> | --count <n>
 --payload-slots <n>
+--payload-name <posix-shm-name>
 --stats-interval-ms <n>
 --fault-mode <none|duplicate|stale|future|late-ready>
 ```
 
 `--expect-class` and `--expect-deadline-us` do not configure the scheduler class or DAG. They are read-only assertions against metadata published by Timpani-O/N. `datatask` must not create or inject class, predecessor, or SHM metadata.
+
+Payloads are not added to the 009 ABI. The Source and intermediate Producers write token-indexed slots to the application-owned POSIX SHM selected by `--payload-name`; the terminal Sink only reads them. The default object is `/timpani_data_payload`, and every process in the chain must use the same object name and slot count. A Consumer configured with `--duration-s` exits through an absolute-deadline bounded wait.
 
 ## 7. Basic Four-Task Run
 
