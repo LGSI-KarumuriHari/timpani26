@@ -727,8 +727,17 @@ static int run_source(struct stats* stats, uint64_t started_ns)
         return -1;
     }
     if (actual_class == CLASS_CBS) return run_cbs_source(stats, started_ns);
+    const uint64_t stop_deadline_ns =
+        g_options.duration_s ? started_ns + g_options.duration_s * NS_PER_SEC
+                             : 0;
     while (!should_stop(stats, started_ns)) {
-        if (ttsched_wait_next_period() != 0) {
+        const int wait_result =
+            stop_deadline_ns ? ttsched_wait_next_period_until(stop_deadline_ns)
+                             : ttsched_wait_next_period();
+        if (wait_result != 0) {
+            if (stop_deadline_ns && errno == EAGAIN &&
+                clock_ns(CLOCK_MONOTONIC) >= stop_deadline_ns)
+                return 0;
             const int wait_error = errno == 0 ? EAGAIN : errno;
             uint16_t checked_class;
             uint64_t checked_deadline = 0;
@@ -805,12 +814,12 @@ static int startup_ready(void)
     const uint64_t deadline =
         clock_ns(CLOCK_MONOTONIC) + g_options.startup_timeout_s * NS_PER_SEC;
 
+    ttsched_init();
     for (;;) {
         uint16_t actual_class;
         uint64_t published_deadline = 0;
         int error;
 
-        ttsched_init();
         if (ttsched_data_metadata(&actual_class, &published_deadline) == 0) {
             if (actual_class != (uint16_t)g_options.expected_class) {
                 errno = EINVAL;

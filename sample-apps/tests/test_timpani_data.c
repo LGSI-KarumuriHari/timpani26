@@ -16,6 +16,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "libttsched.h"
@@ -55,6 +56,15 @@ static int g_tt_fd = -1;
 static int g_data_fd = -1;
 static struct timpani_evt_shm* g_evt_shm;
 static int g_evt_fd = -1;
+static atomic_int g_adapter_publish;
+
+static uint64_t monotonic_ns_test(void)
+{
+    struct timespec now;
+
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+    return (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
+}
 
 static void create_objects(void)
 {
@@ -142,6 +152,35 @@ static void* consumer_thread(void* argument)
             ctx->error_number = errno;
         }
     }
+    return NULL;
+}
+
+static void* authorized_adapter_thread(void* argument)
+{
+    struct consumer_context* ctx = argument;
+
+    CHECK(prctl(PR_SET_NAME, "adapter", 0, 0, 0) == 0);
+    ttsched_init();
+    atomic_store(&ctx->initialized, 1);
+    while (!atomic_load(&g_adapter_publish)) usleep(100);
+    ctx->result = ttsched_release_source("source", 1);
+    CHECK(ctx->result == 0);
+    CHECK(ttsched_release_source("fusion", 1) == -1);
+    CHECK(errno == EINVAL);
+    CHECK(ttsched_release_source("source_1234567890", 2) == -1);
+    CHECK(errno == EINVAL);
+    ctx->error_number = errno;
+    return NULL;
+}
+
+static void* late_adapter_thread(void* argument)
+{
+    struct consumer_context* ctx = argument;
+
+    CHECK(prctl(PR_SET_NAME, "late_adapter", 0, 0, 0) == 0);
+    ttsched_init();
+    ctx->result = ttsched_release_source("source", 2);
+    ctx->error_number = errno;
     return NULL;
 }
 
@@ -254,6 +293,10 @@ static void test_pending_tt_source(void)
     ttsched_init();
     g_data_shm->pipeline[0].ready_state =
         timpani_data_source_word(0, TIMPANI_DATA_SOURCE_STATE_PUBLISHED);
+    CHECK(ttsched_wait_next_period_until(monotonic_ns_test() + 10000000ULL) ==
+          -1);
+    if (errno != EAGAIN) fprintf(stderr, "pending release errno=%d\n", errno);
+    CHECK(errno == EAGAIN);
     CHECK(ttsched_shm_publish_release(g_tt_shm, 0, 222222222ULL) == 1U);
     CHECK(ttsched_wait_next_period() == 0);
     CHECK(ttsched_current_job_token(&token) == 0);
@@ -296,6 +339,36 @@ static void test_initial_publication_is_retryable(void)
     CHECK(errno == EAGAIN);
     __atomic_store_n(&g_data_shm->header.magic, TIMPANI_DATA_MAGIC,
                      __ATOMIC_RELEASE);
+    CHECK(ttsched_data_metadata(&model, NULL) == 0);
+    __atomic_store_n(&g_data_shm->header.magic, 0U, __ATOMIC_RELEASE);
+    CHECK(ttsched_data_metadata(&model, NULL) == -1);
+    CHECK(errno == ESTALE);
+    __atomic_store_n(&g_data_shm->header.magic, TIMPANI_DATA_MAGIC,
+                     __ATOMIC_RELEASE);
+}
+
+static void test_tt_wait_retries_behind_release(void)
+{
+    struct consumer_context sink = {
+        .name = "sink", .expected_token = 0, .wait_only = 1, .result = -999};
+    pthread_t thread;
+
+    g_tt_shm->releases[2].version = 2U;
+    g_tt_shm->releases[2].counter = 0U;
+    g_tt_shm->tasks[2].counter = 0U;
+    g_data_shm->pipeline[2].dispatch_counter = 0U;
+    g_data_shm->pipeline[2].ready_state = 0ULL;
+    CHECK(pthread_create(&thread, NULL, consumer_thread, &sink) == 0);
+    while (!atomic_load(&sink.initialized)) usleep(100);
+    __atomic_store_n(&g_data_shm->pipeline[2].dispatch_counter, 1U,
+                     __ATOMIC_RELEASE);
+    CHECK(syscall(SYS_futex,
+                  (uint32_t*)&g_data_shm->pipeline[2].dispatch_counter,
+                  FUTEX_WAKE, 1, NULL, NULL, 0) >= 0);
+    usleep(20000);
+    CHECK(ttsched_shm_publish_release(g_tt_shm, 2, 777777777ULL) == 1U);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(sink.result == 0);
 }
 
 static void test_wait_rechecks_pair(void)
@@ -320,6 +393,36 @@ static void test_wait_rechecks_pair(void)
     CHECK(sink.error_number == ESTALE);
     __atomic_store_n(&g_data_shm->header.schedule_generation, 2ULL,
                      __ATOMIC_RELEASE);
+}
+
+static void test_same_generation_role_publication(void)
+{
+    struct tt_context ctx = {.result = -999};
+    pthread_t thread;
+
+    __atomic_store_n(&g_data_shm->header.magic, 0U, __ATOMIC_RELEASE);
+    CHECK(pthread_create(&thread, NULL, ordinary_tt_thread, &ctx) == 0);
+    while (!atomic_load(&ctx.initialized)) usleep(100);
+    usleep(10000);
+    g_data_shm->header.n_pipeline_tasks = 4;
+    g_data_shm->header.schedule_generation = 2;
+    g_data_shm->header.publication_generation = 2;
+    g_data_shm->pipeline[3].execution_model = TIMPANI_DATA_EXEC_TT;
+    g_data_shm->pipeline[3].num_out_edges = 1;
+    g_data_shm->pipeline[3].required_mask = 0;
+    g_data_shm->pipeline[3].out_edges[0].dst_slot_idx = 1;
+    g_data_shm->pipeline[3].out_edges[0].bit_idx = 0;
+    g_data_shm->pipeline[3].ready_state =
+        timpani_data_source_word(1, TIMPANI_DATA_SOURCE_STATE_PUBLISHED);
+    __atomic_store_n(&g_data_shm->header.magic, TIMPANI_DATA_MAGIC,
+                     __ATOMIC_RELEASE);
+    CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 555555555ULL) == 2U);
+    CHECK(syscall(SYS_futex, (uint32_t*)&g_tt_shm->tasks[3].counter, FUTEX_WAKE,
+                  1, NULL, NULL, 0) >= 0);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(ctx.result == 0);
+    g_data_shm->header.n_pipeline_tasks = 3;
+    g_data_shm->pipeline[3].ready_state = 0;
 }
 
 static void test_protocol_exclusion(void)
@@ -348,6 +451,7 @@ static void test_protocol_exclusion(void)
 
     CHECK(timpani_evt_shm_pin(g_evt_shm, 1, "source") == 0);
     CHECK(timpani_evt_shm_activate(g_evt_shm, 1, 1000, 0, 1, 1) == 0);
+    ttsched_init();
     CHECK(ttsched_wait_next_period() == -1);
     CHECK(errno == EEXIST);
     timpani_evt_init();
@@ -381,23 +485,42 @@ static void test_role_reclassification(void)
     g_data_shm->pipeline[3].ready_state =
         timpani_data_source_word(1, TIMPANI_DATA_SOURCE_STATE_FREE);
     CHECK(ttsched_shm_end_publish(g_tt_shm, publishing) == 4U);
-    CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 444444444ULL) == 2U);
+    CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 444444444ULL) == 3U);
     CHECK(syscall(SYS_futex, (uint32_t*)&g_tt_shm->tasks[3].counter, FUTEX_WAKE,
                   1, NULL, NULL, 0) >= 0);
     CHECK(pthread_join(thread, NULL) == 0);
     CHECK(ctx.result == -1);
+    if (ctx.error_number != ESTALE)
+        fprintf(stderr, "role refresh errno=%d\n", ctx.error_number);
     CHECK(ctx.error_number == ESTALE);
 }
 
 static void test_source_authorization(void)
 {
-    CHECK(prctl(PR_SET_NAME, "adapter", 0, 0, 0) == 0);
-    ttsched_init();
+    struct consumer_context authorized = {.result = -999};
+    struct consumer_context late_adapter = {.result = -999};
+    pthread_t authorized_thread;
+    pthread_t late_thread;
+
     g_data_shm->pipeline[0].ready_state =
         timpani_data_source_word(0, TIMPANI_DATA_SOURCE_STATE_FREE);
-    CHECK(ttsched_release_source("source", 1) == 0);
-    CHECK(ttsched_release_source("fusion", 1) == -1);
-    CHECK(errno == EINVAL);
+    __atomic_store_n(&g_data_shm->header.magic, 0U, __ATOMIC_RELEASE);
+    atomic_store(&g_adapter_publish, 0);
+    CHECK(pthread_create(&authorized_thread, NULL, authorized_adapter_thread,
+                         &authorized) == 0);
+    while (!atomic_load(&authorized.initialized)) usleep(100);
+    __atomic_store_n(&g_data_shm->header.magic, TIMPANI_DATA_MAGIC,
+                     __ATOMIC_RELEASE);
+    atomic_store(&g_adapter_publish, 1);
+    CHECK(pthread_join(authorized_thread, NULL) == 0);
+    CHECK(authorized.result == 0);
+    g_data_shm->pipeline[0].ready_state =
+        timpani_data_source_word(1, TIMPANI_DATA_SOURCE_STATE_FREE);
+    CHECK(pthread_create(&late_thread, NULL, late_adapter_thread,
+                         &late_adapter) == 0);
+    CHECK(pthread_join(late_thread, NULL) == 0);
+    CHECK(late_adapter.result == -1);
+    CHECK(late_adapter.error_number == ENOTSUP);
 }
 
 int main(void)
@@ -411,7 +534,9 @@ int main(void)
     test_source_authorization();
     test_stale_pair();
     test_initial_publication_is_retryable();
+    test_tt_wait_retries_behind_release();
     test_wait_rechecks_pair();
+    test_same_generation_role_publication();
     test_protocol_exclusion();
     test_role_reclassification();
     destroy_objects();

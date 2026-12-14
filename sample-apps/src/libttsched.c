@@ -34,8 +34,21 @@ static uint64_t monotonic_ns(void)
     return (uint64_t)now.tv_sec * TTSCHED_NS_PER_SEC + (uint64_t)now.tv_nsec;
 }
 
+struct data_target_binding {
+    uint64_t instance;
+    uint64_t publication_generation;
+    uint32_t tt_generation;
+    uint32_t slot;
+    uint32_t authorized;
+    uint32_t prepublished;
+};
+
+static __thread struct data_target_binding
+    g_target_bindings[TIMPANI_DATA_MAX_TASKS];
+
 static __thread volatile struct timpani_ttsched_shm* g_shm = NULL;
 static __thread volatile struct timpani_data_shm* g_data_shm = NULL;
+static __thread struct timpani_event_probe g_event_probe = {.slot = -1};
 static __thread char g_name[TTSCHED_NAME_LEN]; /* PR_GET_NAME of this thread */
 static __thread int g_has_releases;
 static __thread int g_data_writable;
@@ -49,9 +62,15 @@ static __thread int g_data_has_consumed_token;
 static __thread uint32_t g_data_consumed_token;
 static __thread int g_data_late_attach;
 static __thread int g_data_attached_before_publish;
+static __thread int g_data_instance_bound;
+static __thread int g_data_object_seen;
 static __thread uint32_t g_data_bound_tt_generation;
 static __thread dev_t g_data_mapping_device;
 static __thread ino_t g_data_mapping_inode;
+static __thread dev_t g_data_last_device;
+static __thread ino_t g_data_last_inode;
+static __thread uint64_t g_data_last_instance;
+static __thread int g_data_allow_attach_retry;
 static __thread enum {
     DATA_ROLE_UNKNOWN = 0,
     DATA_ROLE_ORDINARY_TT,
@@ -59,6 +78,7 @@ static __thread enum {
     DATA_ROLE_PIPELINE_OTHER,
 } g_data_role;
 static __thread struct timpani_tt_completion g_job;
+static __thread uint64_t g_tt_wait_deadline_ns;
 static int g_version_skew_reported;
 
 /* A valid magic with a foreign protocol version means the mapped object was
@@ -113,6 +133,7 @@ static void reset_data_tls(void)
     g_data_consumed_token = 0;
     g_data_late_attach = 0;
     g_data_attached_before_publish = 0;
+    g_data_instance_bound = 0;
     g_data_bound_tt_generation = 0;
     g_data_mapping_device = 0;
     g_data_mapping_inode = 0;
@@ -127,20 +148,48 @@ static void unmap_shm(void)
     }
 }
 
+static void data_note_instance(uint64_t instance)
+{
+    if (g_data_last_instance != 0ULL && g_data_last_instance != instance)
+        memset(g_target_bindings, 0, sizeof(g_target_bindings));
+    g_data_last_instance = instance;
+}
+
+static void data_mark_targets_prepublication(void)
+{
+    struct ttsched_snapshot snap;
+    uint32_t i;
+
+    if (g_data_object_seen || !g_shm ||
+        !ttsched_shm_read(g_shm, g_name, &snap) || !snap.valid)
+        return;
+    for (i = 0; i < __atomic_load_n(&g_shm->n_tasks, __ATOMIC_ACQUIRE) &&
+                i < TIMPANI_DATA_MAX_TASKS;
+         ++i) {
+        g_target_bindings[i].slot = i;
+        g_target_bindings[i].tt_generation = snap.generation;
+        g_target_bindings[i].prepublished = 1;
+        g_target_bindings[i].authorized = 0;
+    }
+}
+
 static void init_data_shm(void)
 {
     struct stat status;
     void* addr;
     int fd;
+    const dev_t old_device = g_data_last_device;
+    const ino_t old_inode = g_data_last_inode;
 
     unmap_data_shm();
     reset_data_tls();
+    (void)timpani_event_probe_attach(&g_event_probe, g_name);
     if (g_shm) {
         struct ttsched_snapshot snap;
         if (ttsched_shm_read(g_shm, g_name, &snap) && snap.valid)
             g_data_bound_tt_generation = snap.generation;
     }
-    if (timpani_task_has_event_binding(g_name)) {
+    if (timpani_event_probe_active(&g_event_probe)) {
         g_data_init_errno = EEXIST;
         return;
     }
@@ -152,7 +201,9 @@ static void init_data_shm(void)
     }
     if (fd < 0) {
         g_data_init_errno = errno;
-        g_data_role = DATA_ROLE_ORDINARY_TT;
+        g_data_role = DATA_ROLE_UNKNOWN;
+        g_data_attached_before_publish = 1;
+        data_mark_targets_prepublication();
         return;
     }
     if (fstat(fd, &status) != 0) {
@@ -165,8 +216,14 @@ static void init_data_shm(void)
         close(fd);
         return;
     }
+    if (old_device != 0 &&
+        (old_device != status.st_dev || old_inode != status.st_ino)) {
+        memset(g_target_bindings, 0, sizeof(g_target_bindings));
+    }
     g_data_mapping_device = status.st_dev;
     g_data_mapping_inode = status.st_ino;
+    g_data_last_device = status.st_dev;
+    g_data_last_inode = status.st_ino;
     addr = mmap(NULL, sizeof(struct timpani_data_shm),
                 g_data_writable ? PROT_READ | PROT_WRITE : PROT_READ,
                 MAP_SHARED, fd, 0);
@@ -200,6 +257,8 @@ static void init_data_shm(void)
                     &header->n_pipeline_tasks, __ATOMIC_ACQUIRE);
                 if ((uint32_t)snap.idx >= n_tasks) {
                     g_data_role = DATA_ROLE_ORDINARY_TT;
+                    g_data_object_seen = 1;
+                    data_note_instance(instance_id);
                     return;
                 }
                 if (n_tasks <= TIMPANI_DATA_MAX_TASKS) {
@@ -219,30 +278,37 @@ static void init_data_shm(void)
                     g_data_instance_id = instance_id;
                     g_data_publication_generation = publication_generation;
                     g_data_late_attach = ready != 0ULL || dispatch != 0U;
+                    g_data_instance_bound = !g_data_late_attach;
+                    g_data_object_seen = 1;
+                    data_note_instance(instance_id);
+                    g_data_attached_before_publish = 0;
                     return;
                 }
             }
         }
     }
-    g_data_attached_before_publish = 1;
+    if (timpani_data_ld32(&g_data_shm->header.magic) != TIMPANI_DATA_MAGIC ||
+        timpani_data_ld64(&g_data_shm->header.publication_generation) == 0ULL ||
+        (timpani_data_ld64(&g_data_shm->header.publication_generation) &
+         1ULL) != 0ULL ||
+        timpani_data_ld64(&g_data_shm->header.instance_id) == 0ULL) {
+        g_data_attached_before_publish = 1;
+        data_mark_targets_prepublication();
+    } else {
+        g_data_object_seen = 1;
+        data_note_instance(timpani_data_ld64(&g_data_shm->header.instance_id));
+    }
 }
 
-void ttsched_init(void)
+static void map_tt_shm(void)
 {
-    int fd;
-    void* addr;
-
-    unmap_shm();
-    /* The slot itself is looked up on every wait: the schedule may not be
-     * published yet. */
-    load_task_name();
-    fd = shm_open(TIMPANI_TTSCHED_SHM_NAME, O_RDONLY, 0666);
-    if (fd < 0) {
-        init_data_shm();
-        return;
-    }
-
     struct stat status;
+    void* addr;
+    int fd;
+
+    if (g_shm) return;
+    fd = shm_open(TIMPANI_TTSCHED_SHM_NAME, O_RDONLY, 0666);
+    if (fd < 0) return;
     g_has_releases =
         fstat(fd, &status) == 0 &&
         status.st_size >= (off_t)sizeof(struct timpani_ttsched_shm);
@@ -250,6 +316,15 @@ void ttsched_init(void)
                 fd, 0);
     close(fd);
     if (addr != MAP_FAILED) g_shm = (volatile struct timpani_ttsched_shm*)addr;
+}
+
+void ttsched_init(void)
+{
+    unmap_shm();
+    /* The slot itself is looked up on every wait: the schedule may not be
+     * published yet. */
+    load_task_name();
+    map_tt_shm();
     init_data_shm();
 }
 
@@ -258,39 +333,92 @@ static int data_pending_tt_source(const struct ttsched_snapshot* snap,
                                   uint64_t* deadline_ns);
 static int data_wait_pair_current(void);
 
+static int data_reclassify_mapped(const struct ttsched_snapshot* snap)
+{
+    volatile struct timpani_data_header* header;
+    volatile struct timpani_data_slot* slot;
+    uint64_t data_generation;
+    uint64_t instance;
+    uint32_t n_tasks;
+
+    if (!g_data_shm || snap->idx < 0) return 0;
+    header = &g_data_shm->header;
+    data_generation = timpani_data_ld64(&header->publication_generation);
+    instance = timpani_data_ld64(&header->instance_id);
+    n_tasks = __atomic_load_n(&header->n_pipeline_tasks, __ATOMIC_ACQUIRE);
+    if (timpani_data_ld32(&header->magic) != TIMPANI_DATA_MAGIC ||
+        timpani_data_ld32(&header->abi_size) != sizeof(*g_data_shm) ||
+        data_generation == 0ULL || (data_generation & 1ULL) != 0ULL ||
+        instance == 0ULL ||
+        timpani_data_ld64(&header->schedule_generation) != snap->generation)
+        return 0;
+    g_data_bound_tt_generation = snap->generation;
+    if ((uint32_t)snap->idx >= n_tasks || n_tasks > TIMPANI_DATA_MAX_TASKS) {
+        g_data_role = DATA_ROLE_ORDINARY_TT;
+        return 1;
+    }
+    slot = &g_data_shm->pipeline[snap->idx];
+    g_data_role = slot->required_mask == 0U && slot->num_out_edges != 0U &&
+                          slot->execution_model == TIMPANI_DATA_EXEC_TT
+                      ? DATA_ROLE_PIPELINE_TT_SOURCE
+                      : DATA_ROLE_PIPELINE_OTHER;
+    g_data_idx = snap->idx;
+    g_data_instance_id = instance;
+    g_data_publication_generation = data_generation;
+    g_data_instance_bound = 1;
+    g_data_object_seen = 1;
+    data_note_instance(instance);
+    g_data_late_attach = 0;
+    g_data_attached_before_publish = 0;
+    g_data_dispatch_cursor = 0;
+    g_data_dispatch_synced = 0;
+    g_data_has_consumed_token = 0;
+    g_data_consumed_token = 0;
+    return 1;
+}
+
 static void data_refresh_binding(const struct ttsched_snapshot* snap)
 {
-    if (g_data_bound_tt_generation != snap->generation) {
-        const dev_t old_device = g_data_mapping_device;
-        const ino_t old_inode = g_data_mapping_inode;
-        const int was_attached = g_data_shm != NULL;
+    if (g_data_bound_tt_generation == snap->generation) return;
+    if (g_data_allow_attach_retry) {
         init_data_shm();
-        if (was_attached && old_device == g_data_mapping_device &&
-            old_inode == g_data_mapping_inode &&
-            g_data_role == DATA_ROLE_PIPELINE_TT_SOURCE) {
-            g_data_late_attach = 0;
-            g_data_attached_before_publish = 1;
-        }
+        return;
     }
+    if (data_reclassify_mapped(snap)) return;
+    g_data_bound_tt_generation = snap->generation;
 }
 
 static int wait_counter(const volatile uint32_t* word, uint32_t expected,
                         void* ctx)
 {
-    static const struct timespec recheck = {
-        .tv_sec = 0,
-        .tv_nsec = TTSCHED_WAIT_RECHECK_NS,
-    };
+    struct timespec timeout;
+    uint64_t now;
+    int pair_result;
 
     (void)ctx;
-    if (syscall(SYS_futex, (uint32_t*)word, FUTEX_WAIT, expected, &recheck,
+    now = monotonic_ns();
+    if (g_tt_wait_deadline_ns && now >= g_tt_wait_deadline_ns)
+        return data_fail(EAGAIN);
+    timeout.tv_sec = 0;
+    timeout.tv_nsec = TTSCHED_WAIT_RECHECK_NS;
+    if (g_tt_wait_deadline_ns &&
+        g_tt_wait_deadline_ns - now < (uint64_t)timeout.tv_nsec) {
+        timeout.tv_sec = 0;
+        timeout.tv_nsec = (long)(g_tt_wait_deadline_ns - now);
+    }
+    if (syscall(SYS_futex, (uint32_t*)word, FUTEX_WAIT, expected, &timeout,
                 NULL, 0) == 0)
-        return data_wait_pair_current();
-    /* EAGAIN means the counter changed, EINTR is a signal and ETIMEDOUT is
-     * the periodic publication/mapping re-check. A Pipeline Source also
-     * revalidates 009 so a stable 011 object cannot hide retirement. */
-    if (errno == ETIMEDOUT) return data_wait_pair_current();
-    return errno == EAGAIN || errno == EINTR ? 0 : -1;
+        pair_result = data_wait_pair_current();
+    else if (errno == ETIMEDOUT)
+        pair_result = data_wait_pair_current();
+    else if (errno == EAGAIN || errno == EINTR)
+        return 0;
+    else
+        return -1;
+    if (pair_result != 0) return -1;
+    if (g_tt_wait_deadline_ns && monotonic_ns() >= g_tt_wait_deadline_ns)
+        return data_fail(EAGAIN);
+    return 0;
 }
 
 static enum ttsched_release_status load_release_deadline(
@@ -311,7 +439,7 @@ static enum ttsched_release_status load_release_deadline(
     return status;
 }
 
-int ttsched_wait_next_period(void)
+static int ttsched_wait_next_period_internal(void)
 {
     struct ttsched_snapshot snap;
     int ready = 0;
@@ -408,6 +536,26 @@ int ttsched_wait_next_period(void)
     }
 }
 
+int ttsched_wait_next_period(void)
+{
+    int result;
+
+    g_tt_wait_deadline_ns = 0;
+    result = ttsched_wait_next_period_internal();
+    g_tt_wait_deadline_ns = 0;
+    return result;
+}
+
+int ttsched_wait_next_period_until(uint64_t deadline_monotonic_ns)
+{
+    int result;
+
+    g_tt_wait_deadline_ns = deadline_monotonic_ns;
+    result = ttsched_wait_next_period_internal();
+    g_tt_wait_deadline_ns = 0;
+    return result;
+}
+
 /* ---- DDR-009 Data-Driven client protocol ---- */
 
 static int data_fail(int error)
@@ -429,9 +577,13 @@ static int data_read_stable_pair(struct ttsched_snapshot* tt_snapshot,
     uint64_t inst;
     uint32_t n_tasks;
 
+    if (!g_shm && g_data_allow_attach_retry) map_tt_shm();
+    if (!g_shm) return data_fail(ENOENT);
+    if (!g_data_shm && !g_data_instance_bound &&
+        g_data_role == DATA_ROLE_UNKNOWN && g_data_allow_attach_retry)
+        init_data_shm();
     if (!g_data_shm)
         return data_fail(g_data_init_errno != 0 ? g_data_init_errno : ENOTSUP);
-    if (!g_shm) return data_fail(ENOENT);
     if (!ttsched_shm_read(g_shm, g_name, tt_snapshot)) {
         const uint32_t generation =
             __atomic_load_n(&g_shm->generation, __ATOMIC_ACQUIRE);
@@ -443,7 +595,9 @@ static int data_read_stable_pair(struct ttsched_snapshot* tt_snapshot,
 
     header = &g_data_shm->header;
     if (timpani_data_ld32(&header->magic) != TIMPANI_DATA_MAGIC)
-        return data_fail(g_data_attached_before_publish ? EAGAIN : ESTALE);
+        return data_fail(
+            !g_data_instance_bound && g_data_attached_before_publish ? EAGAIN
+                                                                     : ESTALE);
     if (__atomic_load_n(&header->abi_version, __ATOMIC_ACQUIRE) !=
         TIMPANI_DATA_ABI_VERSION)
         return data_fail(ENOTSUP);
@@ -463,9 +617,11 @@ static int data_read_stable_pair(struct ttsched_snapshot* tt_snapshot,
         return data_fail(ESTALE);
 
     n_tasks = __atomic_load_n(&header->n_pipeline_tasks, __ATOMIC_ACQUIRE);
-    if (n_tasks > TIMPANI_DATA_MAX_TASKS ||
-        (uint32_t)tt_snapshot->idx >= n_tasks)
+    if (n_tasks > TIMPANI_DATA_MAX_TASKS) return data_fail(EINVAL);
+    if ((uint32_t)tt_snapshot->idx >= n_tasks) {
+        g_data_role = DATA_ROLE_ORDINARY_TT;
         return data_fail(ENOENT);
+    }
     if (g_data_instance_id != 0ULL && g_data_instance_id != inst)
         return data_fail(ESTALE);
     if (g_data_publication_generation != 0ULL &&
@@ -496,6 +652,18 @@ static int data_read_stable_pair(struct ttsched_snapshot* tt_snapshot,
     g_data_idx = tt_snapshot->idx;
     g_data_instance_id = inst;
     g_data_publication_generation = data_gen;
+    g_data_instance_bound = 1;
+    g_data_object_seen = 1;
+    data_note_instance(inst);
+    g_data_attached_before_publish = 0;
+    if (g_data_role == DATA_ROLE_UNKNOWN) {
+        const volatile struct timpani_data_slot* slot =
+            &g_data_shm->pipeline[tt_snapshot->idx];
+        g_data_role = slot->required_mask == 0U && slot->num_out_edges != 0U &&
+                              slot->execution_model == TIMPANI_DATA_EXEC_TT
+                          ? DATA_ROLE_PIPELINE_TT_SOURCE
+                          : DATA_ROLE_PIPELINE_OTHER;
+    }
     if (data_slot) *data_slot = (uint32_t)tt_snapshot->idx;
     if (data_generation) *data_generation = data_gen;
     if (instance_id) *instance_id = inst;
@@ -517,6 +685,38 @@ static int data_pair_alive(uint64_t expected_data_gen,
     return 0;
 }
 
+static int data_authorize_named_target(uint32_t slot, uint64_t instance,
+                                       uint64_t data_generation,
+                                       uint32_t tt_generation)
+{
+    struct data_target_binding* binding = &g_target_bindings[slot];
+    volatile struct timpani_data_slot* target;
+    uint64_t ready;
+    uint32_t dispatch;
+
+    if (slot >= TIMPANI_DATA_MAX_TASKS) return data_fail(EINVAL);
+    if (binding->authorized && binding->slot == slot &&
+        binding->instance == instance &&
+        binding->publication_generation == data_generation &&
+        binding->tt_generation == tt_generation)
+        return 0;
+
+    target = &g_data_shm->pipeline[slot];
+    ready = timpani_data_ld64(&target->ready_state);
+    dispatch = timpani_data_ld32(&target->dispatch_counter);
+    if (!(binding->prepublished && binding->slot == slot &&
+          binding->tt_generation == tt_generation) &&
+        (ready != 0ULL || dispatch != 0U))
+        return data_fail(ENOTSUP);
+
+    binding->instance = instance;
+    binding->publication_generation = data_generation;
+    binding->tt_generation = tt_generation;
+    binding->slot = slot;
+    binding->authorized = 1;
+    return 0;
+}
+
 static int data_read_stable_pair_named(const char* name,
                                        struct ttsched_snapshot* tt_snapshot,
                                        uint32_t* data_slot,
@@ -528,10 +728,16 @@ static int data_read_stable_pair_named(const char* name,
     uint64_t inst;
     uint32_t n_tasks;
 
-    if (!name || name[0] == '\0') return data_fail(EINVAL);
+    if (!name || name[0] == '\0' ||
+        strnlen(name, TTSCHED_NAME_LEN) == TTSCHED_NAME_LEN)
+        return data_fail(EINVAL);
+    if (!g_shm && g_data_allow_attach_retry) map_tt_shm();
+    if (!g_shm) return data_fail(ENOENT);
+    if (!g_data_shm && !g_data_instance_bound &&
+        g_data_role == DATA_ROLE_UNKNOWN && g_data_allow_attach_retry)
+        init_data_shm();
     if (!g_data_shm)
         return data_fail(g_data_init_errno != 0 ? g_data_init_errno : ENOTSUP);
-    if (!g_shm) return data_fail(ENOENT);
     if (!ttsched_shm_read(g_shm, name, tt_snapshot)) {
         const uint32_t generation =
             __atomic_load_n(&g_shm->generation, __ATOMIC_ACQUIRE);
@@ -543,7 +749,9 @@ static int data_read_stable_pair_named(const char* name,
 
     header = &g_data_shm->header;
     if (timpani_data_ld32(&header->magic) != TIMPANI_DATA_MAGIC)
-        return data_fail(g_data_attached_before_publish ? EAGAIN : ESTALE);
+        return data_fail(
+            !g_data_instance_bound && g_data_attached_before_publish ? EAGAIN
+                                                                     : ESTALE);
     if (__atomic_load_n(&header->abi_version, __ATOMIC_ACQUIRE) !=
         TIMPANI_DATA_ABI_VERSION)
         return data_fail(ENOTSUP);
@@ -569,14 +777,6 @@ static int data_read_stable_pair_named(const char* name,
     if (g_data_publication_generation != 0ULL &&
         g_data_publication_generation != data_gen)
         return data_fail(ESTALE);
-    if (g_data_idx < 0 && !g_data_attached_before_publish) {
-        const uint64_t ready = timpani_data_ld64(
-            &g_data_shm->pipeline[tt_snapshot->idx].ready_state);
-        const uint32_t dispatch = timpani_data_ld32(
-            &g_data_shm->pipeline[tt_snapshot->idx].dispatch_counter);
-        g_data_late_attach = ready != 0ULL || dispatch != 0U;
-    }
-    if (g_data_late_attach) return data_fail(ENOTSUP);
     if (timpani_data_ld32(&header->magic) != TIMPANI_DATA_MAGIC ||
         timpani_data_ld64(&header->publication_generation) != data_gen ||
         timpani_data_ld64(&header->instance_id) != inst ||
@@ -590,9 +790,10 @@ static int data_read_stable_pair_named(const char* name,
             closing_tt.generation != tt_snapshot->generation)
             return data_fail(ESTALE);
     }
-
-    g_data_instance_id = inst;
-    g_data_publication_generation = data_gen;
+    data_note_instance(inst);
+    if (data_authorize_named_target((uint32_t)tt_snapshot->idx, inst, data_gen,
+                                    tt_snapshot->generation) != 0)
+        return -1;
     if (data_slot) *data_slot = (uint32_t)tt_snapshot->idx;
     if (data_generation) *data_generation = data_gen;
     if (instance_id) *instance_id = inst;
@@ -628,7 +829,7 @@ static int data_guard_enter_named(const char* name,
 static int data_guard_enter(struct ttsched_snapshot* snap, uint32_t* slot,
                             uint64_t* data_gen, uint64_t* instance)
 {
-    if (timpani_task_has_event_binding(g_name)) return data_fail(EEXIST);
+    if (timpani_event_probe_active(&g_event_probe)) return data_fail(EEXIST);
     if (data_read_stable_pair(snap, slot, data_gen, instance) != 0) return -1;
     if (timpani_data_commit_enter((struct timpani_data_shm*)g_data_shm) != 0)
         return data_fail(ESTALE);
@@ -655,10 +856,16 @@ static int data_read_exact_release(uint32_t slot, uint32_t token,
         counter = __atomic_load_n(&release->counter, __ATOMIC_SEQ_CST);
         deadline = __atomic_load_n(&release->deadline_ns, __ATOMIC_SEQ_CST);
         after = __atomic_load_n(&release->version, __ATOMIC_SEQ_CST);
-        if ((before & 1U) == 0U && before == after && before != 0U) {
-            if (counter != (uint32_t)(token + 1U)) return data_fail(ESTALE);
-            *deadline_out = deadline;
-            return 0;
+        if (before == 0U && after == 0U) return data_fail(EAGAIN);
+        if ((before & 1U) == 0U && before == after) {
+            const uint32_t expected = (uint32_t)(token + 1U);
+            if (counter == expected) {
+                *deadline_out = deadline;
+                return 0;
+            }
+            if (timpani_data_counter_ahead(expected, counter))
+                return data_fail(EAGAIN);
+            return data_fail(ESTALE);
         }
         if (attempt < 8)
             sched_yield();
@@ -675,10 +882,14 @@ static int data_wait_pair_current(void)
     uint64_t instance;
     uint32_t slot;
 
+    if (timpani_event_probe_active(&g_event_probe)) return data_fail(EEXIST);
     if (g_shm && ttsched_shm_read(g_shm, g_name, &snap) && snap.valid)
         data_refresh_binding(&snap);
+    if (g_data_role == DATA_ROLE_UNKNOWN &&
+        data_read_stable_pair(&snap, &slot, &data_gen, &instance) != 0)
+        return 0;
     if (g_data_role != DATA_ROLE_PIPELINE_TT_SOURCE) return 0;
-    if (timpani_task_has_event_binding(g_name)) return data_fail(EEXIST);
+    if (timpani_event_probe_active(&g_event_probe)) return data_fail(EEXIST);
     if (data_read_stable_pair(&snap, &slot, &data_gen, &instance) != 0)
         return errno == EAGAIN ? 0 : -1;
     return 0;
@@ -695,12 +906,19 @@ static int data_pending_tt_source(const struct ttsched_snapshot* tt_snap,
     uint64_t state;
     uint32_t token;
 
-    if (timpani_task_has_event_binding(g_name)) return data_fail(EEXIST);
+    if (timpani_event_probe_active(&g_event_probe)) return data_fail(EEXIST);
     if (g_data_init_errno == EEXIST) return data_fail(EEXIST);
-    if (g_data_role != DATA_ROLE_PIPELINE_TT_SOURCE) return 0;
-    if (!g_data_shm) return 0;
-    if (data_read_stable_pair(&pair_snap, &data_slot, &data_gen, &inst) != 0)
-        return -1;
+    if (g_data_role == DATA_ROLE_UNKNOWN) {
+        if (data_read_stable_pair(&pair_snap, &data_slot, &data_gen, &inst) !=
+            0)
+            return 0;
+    } else {
+        if (g_data_role != DATA_ROLE_PIPELINE_TT_SOURCE) return 0;
+        if (!g_data_shm) return 0;
+        if (data_read_stable_pair(&pair_snap, &data_slot, &data_gen, &inst) !=
+            0)
+            return -1;
+    }
     if (pair_snap.idx != tt_snap->idx ||
         pair_snap.generation != tt_snap->generation ||
         !ttsched_shm_read_validate(g_shm, pair_snap.generation))
@@ -731,11 +949,20 @@ int ttsched_release_source(const char* task_name, uint32_t job_token)
     uint64_t next;
     int result = -1;
 
-    if (!task_name || task_name[0] == '\0') return data_fail(EINVAL);
-    if (timpani_task_has_event_binding(task_name)) return data_fail(EEXIST);
-    if (!g_data_writable) return data_fail(EACCES);
-    if (data_guard_enter_named(task_name, &snap, &idx, &data_gen, &inst) != 0)
+    if (!task_name || task_name[0] == '\0' ||
+        strnlen(task_name, TTSCHED_NAME_LEN) == TTSCHED_NAME_LEN)
+        return data_fail(EINVAL);
+    if (timpani_event_probe_has_binding(&g_event_probe, task_name))
+        return data_fail(EEXIST);
+    if (!g_data_writable && g_data_init_errno != ENOENT &&
+        g_data_init_errno != EAGAIN)
+        return data_fail(EACCES);
+    g_data_allow_attach_retry = 1;
+    if (data_guard_enter_named(task_name, &snap, &idx, &data_gen, &inst) != 0) {
+        g_data_allow_attach_retry = 0;
         return -1;
+    }
+    g_data_allow_attach_retry = 0;
     slot = &g_data_shm->pipeline[idx];
     if (slot->execution_model != TIMPANI_DATA_EXEC_CBS ||
         slot->required_mask != 0U || slot->num_out_edges == 0U) {
@@ -1044,7 +1271,8 @@ int ttsched_wait_data(uint32_t* job_token)
     }
 
     for (;;) {
-        if (timpani_task_has_event_binding(g_name)) return data_fail(EEXIST);
+        if (timpani_event_probe_active(&g_event_probe))
+            return data_fail(EEXIST);
         if (data_read_stable_pair(&snap, &idx, &data_gen, &inst) != 0)
             return -1;
         slot = &g_data_shm->pipeline[idx];
@@ -1057,8 +1285,11 @@ int ttsched_wait_data(uint32_t* job_token)
 
             if (gap != 1U) return data_fail(EOVERFLOW);
             if (slot->execution_model == TIMPANI_DATA_EXEC_TT &&
-                data_read_exact_release(idx, token, &deadline_ns) != 0)
-                return -1;
+                data_read_exact_release(idx, token, &deadline_ns) != 0) {
+                if (errno != EAGAIN) return -1;
+                (void)nanosleep(&recheck, NULL);
+                continue;
+            }
             if (data_pair_alive(data_gen, inst, snap.generation) != 0)
                 return -1;
             if (slot->execution_model == TIMPANI_DATA_EXEC_TT)
@@ -1104,7 +1335,8 @@ int ttsched_wait_data_until(uint32_t* job_token, uint64_t deadline_monotonic_ns)
         uint64_t now;
         struct timespec timeout;
 
-        if (timpani_task_has_event_binding(g_name)) return data_fail(EEXIST);
+        if (timpani_event_probe_active(&g_event_probe))
+            return data_fail(EEXIST);
         if (data_read_stable_pair(&snap, &idx, &data_gen, &inst) != 0)
             return -1;
         slot = &g_data_shm->pipeline[idx];
@@ -1116,8 +1348,20 @@ int ttsched_wait_data_until(uint32_t* job_token, uint64_t deadline_monotonic_ns)
             if (gap != 1U) return data_fail(EOVERFLOW);
             token = g_data_dispatch_cursor;
             if (slot->execution_model == TIMPANI_DATA_EXEC_TT &&
-                data_read_exact_release(idx, token, &deadline_ns) != 0)
-                return -1;
+                data_read_exact_release(idx, token, &deadline_ns) != 0) {
+                struct timespec retry;
+                uint64_t remaining;
+                if (errno != EAGAIN) return -1;
+                now = monotonic_ns();
+                if (now >= deadline_monotonic_ns) return data_fail(EAGAIN);
+                remaining = deadline_monotonic_ns - now;
+                retry.tv_sec = 0;
+                retry.tv_nsec = remaining < TTSCHED_WAIT_RECHECK_NS
+                                    ? (long)remaining
+                                    : TTSCHED_WAIT_RECHECK_NS;
+                (void)nanosleep(&retry, NULL);
+                continue;
+            }
             if (data_pair_alive(data_gen, inst, snap.generation) != 0)
                 return -1;
             if (slot->execution_model == TIMPANI_DATA_EXEC_TT)
@@ -1157,7 +1401,12 @@ int ttsched_data_metadata(uint16_t* execution_model, uint64_t* deadline_ns)
     const volatile struct timpani_tt_release* release;
 
     if (!execution_model) return data_fail(EINVAL);
-    if (data_read_stable_pair(&snap, &idx, &data_gen, &inst) != 0) return -1;
+    g_data_allow_attach_retry = 1;
+    if (data_read_stable_pair(&snap, &idx, &data_gen, &inst) != 0) {
+        g_data_allow_attach_retry = 0;
+        return -1;
+    }
+    g_data_allow_attach_retry = 0;
     slot = &g_data_shm->pipeline[idx];
     *execution_model =
         __atomic_load_n(&slot->execution_model, __ATOMIC_ACQUIRE);

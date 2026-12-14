@@ -191,7 +191,7 @@ timpani-data-sub  # terminal read-only Consumer
 
 `--expect-class`와 `--expect-deadline-us`는 scheduler class나 DAG를 설정하는 옵션이 아니다. O/N이 게시한 metadata와 CLI 기대값이 일치하는지 검사하는 assertion이다. `datatask`가 class, predecessor, SHM metadata를 직접 생성하거나 주입해서는 안 된다.
 
-payload는 009 ABI에 추가하지 않는다. Source와 중간 Producer가 `--payload-name`의 application-owned POSIX SHM에 `(producer_id, token)` record를 기록하며 terminal Sink는 읽기만 한다. 기본 object 이름은 `/timpani_data_payload`다. 체인의 모든 process는 같은 payload 이름, token history depth, 순서가 같은 producer catalog를 사용해야 한다. `--expect-payload-source`는 해당 Consumer의 모든 직속 선행을 나열하며, 각 record가 모두 존재해야 검증이 성공한다. `--startup-timeout-s`는 schedule publication과 payload object 준비를 기다리는 유한 시간이며 `--duration-s`는 이 준비 완료 후부터 측정된다. 009 wait 자체는 100 ms마다 pair를 재검증한다.
+payload는 009 ABI에 추가하지 않는다. Source와 중간 Producer가 `--payload-name`의 application-owned POSIX SHM에 `(producer_id, token)` record를 기록하며 terminal Sink는 읽기만 한다. 기본 object 이름은 `/timpani_data_payload`다. 체인의 모든 process는 같은 payload 이름, token history depth, 순서가 같은 producer catalog를 사용해야 한다. `--expect-payload-source`는 해당 Consumer의 모든 직속 선행을 나열하며, 각 record가 모두 존재해야 검증이 성공한다. `--startup-timeout-s`는 schedule publication과 payload object 준비를 기다리는 유한 시간이며 `--duration-s`는 이 준비 완료 후부터 측정된다. schedule attachment는 payload retry 중 다시 초기화하지 않는다. TT Source와 Consumer 모두 `--duration-s` deadline으로 bounded wait하며, 009 pair는 100 ms마다 재검증한다. `ttsched_wait_next_period()`의 기존 untimed API는 그대로 유지되고, sample은 별도 bounded wrapper를 사용한다.
 
 ## 7. 기본 4-Task 실행 예시
 

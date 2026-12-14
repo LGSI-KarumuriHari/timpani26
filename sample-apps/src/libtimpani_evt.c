@@ -60,6 +60,7 @@ static __thread char g_tl_name[TIMPANI_EVT_NAME_LEN]; /* this thread */
 static __thread int g_tl_slot = -1;
 static __thread int g_tl_open; /* a Job is open */
 static __thread int g_tl_data_conflict;
+static __thread struct timpani_data_probe g_tl_data_probe = {.slot = -1};
 static __thread struct timpani_evt_slot* g_tl_sl; /* slot of that Job */
 static __thread struct timpani_evt_job g_tl_job;
 
@@ -256,7 +257,8 @@ void timpani_evt_init(void)
         name[0] = '\0';
     name[TIMPANI_EVT_NAME_LEN - 1] = '\0';
     memcpy(g_tl_name, name, sizeof g_tl_name);
-    g_tl_data_conflict = timpani_task_has_data_binding(g_tl_name);
+    (void)timpani_data_probe_attach(&g_tl_data_probe, g_tl_name);
+    g_tl_data_conflict = timpani_data_probe_active(&g_tl_data_probe);
     g_tl_slot = -1;
 }
 
@@ -306,7 +308,7 @@ int timpani_evt_wait(struct timpani_evt_event* ev)
     if (sl == NULL) return evt_backoff_inactive();
     for (;;) {
         uint32_t word = 0;
-        if (timpani_task_has_data_binding(g_tl_name)) {
+        if (timpani_data_probe_active(&g_tl_data_probe)) {
             g_tl_data_conflict = 1;
             return TIMPANI_EVT_E_STATE;
         }

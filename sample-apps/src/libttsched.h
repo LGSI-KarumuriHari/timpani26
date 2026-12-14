@@ -82,6 +82,10 @@ void ttsched_init(void);
  */
 int ttsched_wait_next_period(void);
 
+/* Bounded variant for sample runners. deadline_monotonic_ns is absolute
+ * CLOCK_MONOTONIC; it does not alter the ordinary untimed 011 contract. */
+int ttsched_wait_next_period_until(uint64_t deadline_monotonic_ns);
+
 /* DDR-009 Data-Driven Pipeline API. The 009 mapping is separate from the
  * 011 /timpani_ttsched mapping and is attached lazily by ttsched_init(). */
 /* @task_name is the target CBS Source. The caller must have opened 009
