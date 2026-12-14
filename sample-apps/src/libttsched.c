@@ -978,6 +978,15 @@ static int data_pending_tt_source(const struct ttsched_snapshot* tt_snap,
         return 0;
     token = timpani_data_ready_sequence(state);
     if (data_read_exact_release(data_slot, token, deadline_ns) != 0) return -1;
+    {
+        const uint32_t expected_counter = (uint32_t)(token + 1U);
+        const uint32_t task_counter =
+            __atomic_load_n(&g_shm->tasks[data_slot].counter, __ATOMIC_ACQUIRE);
+
+        if (timpani_data_counter_ahead(expected_counter, task_counter))
+            return data_fail(EAGAIN);
+        if (task_counter != expected_counter) return data_fail(ESTALE);
+    }
     if (data_pair_alive(data_gen, inst, pair_snap.generation) != 0) return -1;
     return 1;
 }

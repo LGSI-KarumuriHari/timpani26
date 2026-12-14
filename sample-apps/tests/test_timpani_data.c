@@ -382,6 +382,9 @@ static void test_pending_tt_source(void)
     ttsched_init();
     g_data_shm->pipeline[0].ready_state =
         timpani_data_source_word(0, TIMPANI_DATA_SOURCE_STATE_PUBLISHED);
+    g_tt_shm->releases[0].version = 2U;
+    g_tt_shm->releases[0].counter = 1U;
+    g_tt_shm->releases[0].deadline_ns = 222222222ULL;
     CHECK(ttsched_wait_next_period_until(monotonic_ns_test() + 10000000ULL) ==
           -1);
     if (errno != EAGAIN) fprintf(stderr, "pending release errno=%d\n", errno);
@@ -531,12 +534,11 @@ static void test_protocol_exclusion(void)
     g_evt_shm = mmap(NULL, sizeof(*g_evt_shm), PROT_READ | PROT_WRITE,
                      MAP_SHARED, g_evt_fd, 0);
     CHECK(g_evt_shm != MAP_FAILED);
+    ttsched_init();
+    CHECK(ttsched_data_metadata(&model, NULL) == 0);
     CHECK(timpani_evt_shm_format(g_evt_shm, 1) == 0);
     CHECK(timpani_evt_shm_pin(g_evt_shm, 0, "eventonly") == 0);
     CHECK(timpani_evt_shm_activate(g_evt_shm, 0, 1000, 0, 1, 1) == 0);
-
-    ttsched_init();
-    CHECK(ttsched_data_metadata(&model, NULL) == 0);
 
     CHECK(timpani_evt_shm_pin(g_evt_shm, 1, "source") == 0);
     CHECK(timpani_evt_shm_activate(g_evt_shm, 1, 1000, 0, 1, 1) == 0);

@@ -69,15 +69,13 @@ static inline int timpani_event_probe_attach(struct timpani_event_probe* probe,
     shm = mmap(NULL, sizeof(*shm), PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     if (shm == MAP_FAILED) return -1;
-    if (!timpani_evt_shm_header_ok(shm)) {
-        munmap(shm, sizeof(*shm));
-        return -1;
-    }
     memcpy(probe->name, name, sizeof(probe->name));
     probe->name[TIMPANI_EVT_NAME_LEN - 1] = '\0';
-    probe->slot = timpani_evt_shm_find(shm, probe->name);
+    probe->slot = -1;
     probe->shm = shm;
-    return probe->slot >= 0 ? 0 : -1;
+    if (timpani_evt_shm_header_ok(shm))
+        probe->slot = timpani_evt_shm_find(shm, probe->name);
+    return 0;
 }
 
 /* Hot-path check: no VFS, allocation, or mapping operation. */
