@@ -1276,4 +1276,112 @@ TEST(Phase0RealThreads, HandsOverAtABoundaryWhileTheRtThreadRuns)
               TIMPANI_TTSCHED_VERSION);
 }
 
+// ---------------------------------------------------------------------------
+// TC-011 Black-Box BVA / DT / ST Coverage & Defect Regression Tests
+// ---------------------------------------------------------------------------
+
+// BVA-09: Exact active TT-free window boundaries: 999us reject, 1000us & 1001us
+// pass (margin = 1ms)
+TEST_F(HandoverTest, EnforcesExactActiveTtFreeMarginBoundary)
+{
+    auto run_with_margin = [](uint32_t margin_us) {
+        World w;
+        const uint32_t dur = kHyperperiodUs - margin_us;
+        const auto p_first =
+            make_prepared({{"a", 0, dur, 0}},
+                          __atomic_load_n(&w.shm.generation, __ATOMIC_ACQUIRE));
+        p0::Context active_ctx;
+        std::string err;
+        EXPECT_TRUE(p0::build_context(p_first, 1, active_ctx, err)) << err;
+        w.now = kEpoch + kH / 2;
+        p0::ShmOwners owners;
+        const auto arm1 = p0::arm_handover(w.state, w, &w.shm, nullptr,
+                                           active_ctx, p_first, owners);
+        EXPECT_EQ(arm1.outcome, p0::ArmOutcome::kReady) << arm1.error;
+        const auto done1 =
+            p0::await_completion(w.state, w, arm1.boundary_ns);
+        EXPECT_TRUE(done1.applied) << done1.error;
+        owners = p0::owners_from(p_first.shm);
+        w.state.phase.store(p0::Phase::kIdle);
+
+        const auto p_next =
+            make_prepared({{"b", 0, 1000, 1}},
+                          __atomic_load_n(&w.shm.generation, __ATOMIC_ACQUIRE));
+        p0::Context next_ctx;
+        EXPECT_TRUE(p0::build_context(p_next, 2, next_ctx, err)) << err;
+        return p0::arm_handover(w.state, w, &w.shm, &active_ctx, next_ctx,
+                                p_next, owners)
+            .outcome;
+    };
+
+    EXPECT_EQ(run_with_margin(999), p0::ArmOutcome::kRejected);
+    EXPECT_EQ(run_with_margin(1000), p0::ArmOutcome::kReady);
+    EXPECT_EQ(run_with_margin(1001), p0::ArmOutcome::kReady);
+}
+
+// BVA-10: Busy across 7 boundaries succeeds on the 8th; busy across 8 rejects
+TEST_F(HandoverTest, EnforcesExactEightBoundaryDeferralLimit)
+{
+    const uint64_t t0 = install_a();
+
+    // Busy for first 7 boundaries (t0 + H .. t0 + 7*H), idle on 8th (t0 + 8*H)
+    world_.now = t0 + 1000;
+    const uint64_t busy_until_7 = t0 + 7 * kH;
+    world_.idle_fn = [busy_until_7](uint64_t t) { return t >= busy_until_7; };
+    const Outcome pass_8th = apply(prepared(kTableB));
+    ASSERT_EQ(pass_8th.arm.outcome, p0::ArmOutcome::kReady)
+        << pass_8th.arm.error;
+    EXPECT_TRUE(pass_8th.done.applied);
+    EXPECT_EQ(pass_8th.arm.boundary_ns, t0 + 8 * kH);
+
+    // Busy across all 8 boundaries (idle only on 9th) -> rejected
+    const uint64_t t1 = pass_8th.arm.boundary_ns;
+    world_.now = t1 + 1000;
+    const uint64_t busy_until_8 = t1 + 8 * kH;
+    world_.idle_fn = [busy_until_8](uint64_t t) { return t >= busy_until_8; };
+    const Outcome fail_9th = apply(prepared(kTableA));
+    EXPECT_EQ(fail_9th.arm.outcome, p0::ArmOutcome::kRejected);
+}
+
+// DT-03-R3, ST-02-I1, ST-02-I4: arm_handover rejects when phase != kIdle
+TEST_F(HandoverTest, RejectsArmWhenHandoverStateIsNotIdle)
+{
+    install_a();
+    const auto next_p = prepared(kTableB);
+    const p0::Context* next_ctx = build(next_p);
+    for (const auto ph : {p0::Phase::kCommitting, p0::Phase::kReady,
+                          p0::Phase::kApplying, p0::Phase::kApplied,
+                          p0::Phase::kFailed}) {
+        world_.state.phase.store(ph);
+        const auto res = p0::arm_handover(world_.state, world_, &world_.shm,
+                                          active_, *next_ctx, next_p, owners_);
+        EXPECT_EQ(res.outcome, p0::ArmOutcome::kRejected);
+    }
+    world_.state.phase.store(p0::Phase::kIdle);
+}
+
+// DT-04-R4: select_staged_bank failure during commit transitions cleanly to
+// kFailed without silently applying
+TEST_F(HandoverTest, FailsCleanlyWhenBankSelectFailsDuringCommit)
+{
+    install_a();
+    world_.fail_select = true;
+    const Outcome out = apply(prepared(kTableB));
+    EXPECT_EQ(out.arm.outcome, p0::ArmOutcome::kFailed);
+    EXPECT_EQ(world_.state.phase.load(), p0::Phase::kFailed);
+}
+
+// TC-P0-EDGE-01 (DEF-02): Candidate with H - tt_free = 900us (< 1ms) must be
+// rejected pre-activation so subsequent UPD-CLEAR is never locked out
+TEST_F(HandoverTest, RejectsCandidateWithShortTtFreeWindowBeforeLockout)
+{
+    install_a();
+    // Slot ends at 19100us in H=20000us -> only 900us TT-free window
+    const auto tight_p = prepared({{"w_tight", 18500, 600, 3}});
+    const Outcome out = apply(tight_p);
+    EXPECT_EQ(out.arm.outcome, p0::ArmOutcome::kRejected)
+        << "candidate leaving < 1ms TT-free window should be rejected before "
+           "locking out future updates";
+}
+
 }  // namespace

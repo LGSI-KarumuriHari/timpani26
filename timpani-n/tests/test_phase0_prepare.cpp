@@ -1208,4 +1208,172 @@ TEST(Phase0AttemptSlot, OfferWakesWaitingThread)
     EXPECT_EQ(got.table_id(), "t-wake");
 }
 
+// ---------------------------------------------------------------------------
+// TC-011 Black-Box EP / BVA Coverage & Defect Regression Tests
+// ---------------------------------------------------------------------------
+
+// EP-01: Non-isolated flag, CPU-less TT partition, and DATA_FLOW model
+TEST_F(Phase0PrepareTest, RejectsNonIsolatedFlagCpuLessTtPartitionAndDataFlow)
+{
+    Table non_isolated = make_table("t-noniso");
+    non_isolated.mutable_partitions(0)->mutable_cpuset()->set_isolated(false);
+    add_slot(non_isolated, "W1", "taskA", 0, 100);
+    expect_reject(non_isolated, "isolated");
+
+    Table cpuless_tt = make_table("t-cpuless-tt");
+    cpuless_tt.mutable_partitions(0)->mutable_cpuset()->clear_cpus();
+    add_slot(cpuless_tt, "W1", "taskA", 0, 100);
+    expect_reject(cpuless_tt, "one isolated CPU");
+
+    Table data_flow = make_table("t-dataflow");
+    data_flow.mutable_partitions(0)->mutable_layers(0)->set_model(
+        timpani::node::v1::DATA_FLOW);
+    add_slot(data_flow, "W1", "taskA", 0, 100);
+    expect_reject(data_flow, "non-TT");
+}
+
+// EP-03, BVA-03, BVA-04: CPU 0/63/UINT32_MAX, 1-byte ID, embedded NUL, neg PID
+TEST_F(Phase0PrepareTest,
+       EnforcesCpuIndexAndSingleByteIdAndEmbeddedNulBoundaries)
+{
+    Table t_cpu0 = make_table("t-cpu0-no");
+    t_cpu0.mutable_partitions(0)->mutable_cpuset()->set_cpus(0, 0);
+    add_slot(t_cpu0, "W1", "taskA", 0, 100, 0);
+    expect_reject(t_cpu0, "not isolated");
+
+    env_.isolated_cpu_mask = (1ULL << 0) | (1ULL << 63);
+    Table t_cpu63 = make_table("t-cpu63");
+    t_cpu63.mutable_partitions(0)->mutable_cpuset()->set_cpus(0, 63);
+    add_slot(t_cpu63, "a", "b", 0, 100, 63);
+    pids_["b"] = {201};
+    p0::NPrepared out = accept(t_cpu63);
+    EXPECT_EQ(out.slots.size(), 1u);
+    EXPECT_EQ(out.slots[0].cpu, 63u);
+
+    Table t_max = make_table("t-cpumax");
+    t_max.mutable_partitions(0)->mutable_cpuset()->set_cpus(0, kU32Max);
+    add_slot(t_max, "W1", "taskA", 0, 100, kU32Max);
+    expect_reject(t_max, "not isolated");
+
+    env_.isolated_cpu_mask = (1ULL << 2) | (1ULL << 3);
+    Table t_nul = make_table("t-nul");
+    add_slot(t_nul, "W1", std::string("a\0b", 3), 0, 100);
+    expect_reject(t_nul, "ASCII");
+
+    pids_["taskNeg"] = {-1};
+    Table t_neg = make_table("t-negpid");
+    add_slot(t_neg, "W1", "taskNeg", 0, 100);
+    expect_reject(t_neg, "PID is invalid");
+}
+
+// EP-04: Same task split across two distinct isolated single-CPU partitions
+TEST_F(Phase0PrepareTest, RejectsSameTaskSplitAcrossTwoIsolatedPartitions)
+{
+    Table table = make_table("t-split-task");
+    add_slot(table, "W1", "taskA", 0, 100, 2);
+    auto* p1 = table.add_partitions();
+    p1->set_partition_id("p1");
+    p1->mutable_cpuset()->add_cpus(3);
+    p1->mutable_cpuset()->set_isolated(true);
+    auto* l1 = p1->add_layers();
+    l1->set_layer_index(1);
+    l1->set_model(timpani::node::v1::TIME_TRIGGERED);
+    auto* s1 = l1->add_tt_slots();
+    s1->set_workload_id("W1");
+    s1->set_task_id("taskA");
+    s1->set_offset_us(200);
+    s1->set_duration_us(100);
+    s1->set_deadline_us(100);
+    s1->set_cpu(3);
+    s1->set_workload_id_hash(fnv1a("W1"));
+    s1->set_task_id_hash(fnv1a("taskA"));
+    s1->set_current_limit(3);
+
+    expect_reject(table, "moves between CPUs");
+}
+
+// BVA-02, BVA-07, BVA-08: Multi-partition slot sum 2048/2049, H-1, epoch bound
+TEST_F(Phase0PrepareTest,
+       EnforcesMultiPartitionSlotCapacityAndExactTimeBoundaries)
+{
+    Table t_edge = make_table("t-h-minus-1");
+    auto* s = add_slot(t_edge, "W1", "taskA", kHyperperiodUs - 2, 1);
+    s->set_deadline_us(1);
+    EXPECT_EQ(accept(t_edge).slots.size(), 1u);
+
+    Table t_2048 = make_table("t-2048-multi");
+    t_2048.set_hyperperiod_us(20000);
+    auto* p1 = t_2048.add_partitions();
+    p1->set_partition_id("p1");
+    p1->mutable_cpuset()->add_cpus(3);
+    p1->mutable_cpuset()->set_isolated(true);
+    auto* l1 = p1->add_layers();
+    l1->set_layer_index(1);
+    l1->set_model(timpani::node::v1::TIME_TRIGGERED);
+    for (uint32_t i = 0; i < 1024; ++i) {
+        add_slot(t_2048, "W1", "taskA", i * 10, 5, 2);
+        auto* sb = l1->add_tt_slots();
+        sb->set_workload_id("W2");
+        sb->set_task_id("taskB");
+        sb->set_offset_us(i * 10);
+        sb->set_duration_us(5);
+        sb->set_deadline_us(5);
+        sb->set_cpu(3);
+        sb->set_workload_id_hash(fnv1a("W2"));
+        sb->set_task_id_hash(fnv1a("taskB"));
+        sb->set_current_limit(3);
+    }
+    EXPECT_EQ(accept(t_2048).slots.size(), 2048u);
+
+    add_slot(t_2048, "W1", "taskA", 15000, 5, 2);
+    expect_reject(t_2048, "capacity exceeds 2048");
+
+    env_.now_ns = kU64Max - 2 * kHyperperiodNs;
+    Table t_ep_ok = make_table("t-ep-ok");
+    t_ep_ok.set_epoch_ns(kU64Max - 2 * kHyperperiodNs);
+    add_slot(t_ep_ok, "W1", "taskA", 0, 100);
+    EXPECT_EQ(accept(t_ep_ok).slots.size(), 1u);
+
+    env_.now_ns = kU64Max - 2 * kHyperperiodNs + 1;
+    Table t_ep_ovf = make_table("t-ep-ovf");
+    t_ep_ovf.set_epoch_ns(kU64Max - 2 * kHyperperiodNs + 1);
+    add_slot(t_ep_ovf, "W1", "taskA", 0, 100);
+    expect_reject(t_ep_ovf, "uint64");
+}
+
+// TC-P0-EDGE-05 (DEF-06): Control characters (0x0a, 0x01, 0x7f) must be
+// rejected by valid_identifier()
+TEST_F(Phase0PrepareTest, RejectsControlCharactersInIdentifiers)
+{
+    pids_["bad\nname"] = {301};
+    Table t_nl = make_table("t-nl");
+    add_slot(t_nl, "W1", "bad\nname", 0, 100);
+    expect_reject(t_nl, "ASCII");
+
+    pids_["taskA"] = {101};
+    Table t_ctrl = make_table("t-ctrl");
+    add_slot(t_ctrl, "W\x01", "taskA", 0, 100);
+    expect_reject(t_ctrl, "ASCII");
+}
+
+// TC-P0-EDGE-08 (DEF-05): Zero hashes and duration_us > deadline_us must be
+// rejected pre-activation
+TEST_F(Phase0PrepareTest, RejectsZeroHashesAndDurationExceedingDeadline)
+{
+    Table t_zero_hash = make_table("t-zero-hash");
+    auto* sz = add_slot(t_zero_hash, "W1", "taskA", 0, 100);
+    sz->set_workload_id_hash(0);
+    sz->set_task_id_hash(0);
+    p0::NPrepared out;
+    std::string error;
+    EXPECT_FALSE(prepare(t_zero_hash, out, error))
+        << "zero workload/task hashes should be rejected";
+
+    Table t_dur_gt_dl = make_table("t-dur-gt-dl");
+    auto* sd = add_slot(t_dur_gt_dl, "W1", "taskA", 0, 5000);
+    sd->set_deadline_us(1000);
+    EXPECT_FALSE(prepare(t_dur_gt_dl, out, error))
+        << "duration_us > deadline_us should be rejected";
+}
+
 }  // namespace

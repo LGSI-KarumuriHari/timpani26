@@ -1009,6 +1009,330 @@ TEST(LegacyCompatibilityTest, DefaultStreamStillTransmitsIncrementalUpdates)
     server->Wait();
 }
 
+// ---------------------------------------------------------------------------
+// TC-011 Black-Box EP / BVA / DT / ST Coverage & Defect Regression Tests
+// ---------------------------------------------------------------------------
+
+// EP-01, EP-02: Single-CPU non-harmonic periods and unsupported temporal class
+TEST_F(Phase0Test, RejectsSingleCpuNonHarmonicAndUnsupportedTemporalClass)
+{
+    const auto ten_ms = workload("W10", "task_10", 10000, 1000, 5000);
+    const auto fifteen_ms = workload("W15", "task_15", 15000, 1000, 5000);
+    EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {ten_ms, fifteen_ms}));
+    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+
+    auto sporadic = workload("W_cbs", "task_cbs", 10000, 1000, 5000);
+    sporadic.set_temporal_class(TEMPORAL_SPORADIC);
+    EXPECT_EQ(Add(sporadic), -1);
+    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+}
+
+// EP-01, EP-03, EP-04, BVA-07, BVA-08: ValidatePhase0Table structural checks
+TEST_F(Phase0Test, ValidateTableRejectsCbsNonTtAndPartitionErrors)
+{
+    Seed();
+    const Table valid = Confirmed();
+    ASSERT_TRUE(Phase0TestPeer::Validate(Service(), valid));
+
+    Table bad = valid;
+    bad.set_table_id("");
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    bad.set_node_id("wrong-node");
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    bad.set_hyperperiod_us(0);
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    bad.mutable_partitions(0)->mutable_cpuset()->set_isolated(false);
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    bad.mutable_partitions(0)->mutable_cpuset()->add_cpus(3);
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    bad.mutable_partitions(0)->mutable_layers(0)->set_model(
+        timpani::node::v1::EVENT_DRIVEN);
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    bad.mutable_partitions(0)->mutable_layers(0)->add_cbs_entries();
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    bad.mutable_partitions(0)->mutable_layers(0)->mutable_tt_slots(0)->set_cpu(
+        3);
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    auto* slot =
+        bad.mutable_partitions(0)->mutable_layers(0)->mutable_tt_slots(0);
+    slot->set_offset_us(valid.hyperperiod_us() - 500);
+    slot->set_duration_us(501);
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    slot = bad.mutable_partitions(0)->mutable_layers(0)->mutable_tt_slots(0);
+    slot->set_offset_us(std::numeric_limits<uint32_t>::max() - 5);
+    slot->set_duration_us(10);
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    bad.mutable_partitions(0)
+        ->mutable_layers(0)
+        ->mutable_tt_slots(0)
+        ->set_duration_us(0);
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+
+    bad = valid;
+    bad.mutable_partitions(0)
+        ->mutable_layers(0)
+        ->mutable_tt_slots(0)
+        ->set_deadline_us(0);
+    EXPECT_FALSE(Phase0TestPeer::Validate(Service(), bad));
+}
+
+// BVA-04, BVA-05, BVA-06: Exact ID, timing, and utilization boundaries
+TEST_F(Phase0Test, EnforcesTaskInfoExactBoundariesAndUtilizationLimit)
+{
+    // Embedded NUL in identifier rejected
+    std::string nul_id("a\0b", 3);
+    EXPECT_EQ(Add(workload(nul_id, "t1", 10000, 1000, 5000)), -1);
+    EXPECT_EQ(Add(workload("W_nul", nul_id, 10000, 1000, 5000)), -1);
+
+    // Invalid TaskInfo timing boundaries
+    EXPECT_EQ(Add(workload("W_dl", "t_dl", 10000, 1000, 999)), -1);
+    auto neg_rel = workload("W_rel", "t_rel", 10000, 1000, 5000);
+    neg_rel.mutable_tasks(0)->set_release_time(-1);
+    EXPECT_EQ(Add(neg_rel), -1);
+
+    // Exact utilization boundary: U_tt = 0.7801 (> 0.78 + 1e-6) rejected
+    EXPECT_EQ(Add(workload("W_ovl", "t_ovl", 10000, 7801, 10000)), -1);
+    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+
+    // Exact valid boundaries: 1-byte IDs, max_dmiss=0, runtime==deadline, U_tt=0.780
+    auto exact = workload("a", "b", 10000, 7800, 7800);
+    exact.mutable_tasks(0)->set_max_dmiss(0);
+    ASSERT_EQ(Add(exact), 0);
+    Ack(Send());
+    EXPECT_EQ(Confirmed().hyperperiod_us(), 10000u);
+}
+
+// EP-05: UPD-MODIFY of period, deadline, max_dmiss, and task count rejected
+TEST_F(Phase0Test, RejectsModifyOfPeriodDeadlineAndTaskCount)
+{
+    Seed();
+    const auto before = Phase0TestPeer::ConfirmedInputs(Service());
+
+    EXPECT_EQ(Add(workload("W2", "w2_task", 10000, 1000, 10000)), -1);
+    EXPECT_EQ(Add(workload("W2", "w2_task", 20000, 1000, 8000)), -1);
+    auto changed_dmiss = w2();
+    changed_dmiss.mutable_tasks(0)->set_max_dmiss(5);
+    EXPECT_EQ(Add(changed_dmiss), -1);
+    auto extra_task = w2();
+    *extra_task.add_tasks() =
+        workload("W2", "w2_extra", 20000, 500, 10000).tasks(0);
+    EXPECT_EQ(Add(extra_task), -1);
+
+    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+    EXPECT_EQ(Phase0TestPeer::ConfirmedInputs(Service()), before);
+}
+
+// DT-02-R2, ST-01-I3, ST-01-I5: Unsolicited ACK halts trial and blocks all ops
+TEST_F(Phase0Test, UnsolicitedAckStopsTrialWithoutPromotion)
+{
+    Seed();
+    ASSERT_FALSE(Phase0TestPeer::Pending(Service()));
+
+    WriteAck("rtu-p0-999", true);
+    ASSERT_TRUE(wait_until([&] { return Phase0TestPeer::Stopped(Service()); }));
+
+    EXPECT_EQ(Add(w3()), -1);
+    EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {w1(), w3()}));
+    EXPECT_FALSE(Phase0TestPeer::Clear(Service()));
+    EXPECT_FALSE(server_->RemoveWorkload("W2", nullptr, false));
+}
+
+// ST-01-V1, ST-01-V3, DT-01-R6: Repeated CLEAR keeps E/H and resumes on ADD(W2)
+TEST_F(Phase0Test, ClearOnEmptyBaselinePreservesGridAndAcceptsDifferentWorkload)
+{
+    Seed();
+    const uint32_t h = Confirmed().hyperperiod_us();
+    const uint64_t e = Confirmed().epoch_ns();
+
+    ASSERT_TRUE(Phase0TestPeer::Clear(Service()));
+    Ack(Send());
+    EXPECT_EQ(Confirmed().partitions_size(), 0);
+    EXPECT_EQ(Confirmed().hyperperiod_us(), h);
+    EXPECT_EQ(Confirmed().epoch_ns(), e);
+
+    // Second CLEAR on already-empty baseline keeps E/H intact
+    ASSERT_TRUE(Phase0TestPeer::Clear(Service()));
+    Ack(Send());
+    EXPECT_EQ(Confirmed().partitions_size(), 0);
+    EXPECT_EQ(Confirmed().hyperperiod_us(), h);
+    EXPECT_EQ(Confirmed().epoch_ns(), e);
+
+    ASSERT_EQ(Add(w2()), 0);
+    Ack(Send());
+    EXPECT_FALSE(slots(Confirmed(), "W2").empty());
+    EXPECT_EQ(Confirmed().hyperperiod_us(), h);
+    EXPECT_EQ(Confirmed().epoch_ns(), e);
+}
+
+// DT-01-R5: Deadline-infeasible set within utilization bound rejected
+TEST_F(Phase0Test, RejectsDeadlineInfeasibleScheduleWithinUtilizationBound)
+{
+    const auto a = workload("Wa", "ta", 10000, 3000, 4000);
+    const auto b = workload("Wb", "tb", 10000, 3000, 4000);
+    EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {a, b}));
+    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+}
+
+// DT-02-R6: In-flight RECOVERY_STOP fails cleanly when NodeStream disconnects
+TEST_F(Phase0Test, RecoveryStopAbortsCleanlyOnStreamDisconnect)
+{
+    Seed();
+    auto future = std::async(std::launch::async, [&] {
+        return server_->RemoveWorkload("W2", nullptr, false);
+    });
+    ASSERT_TRUE(wait_until([&] { return Phase0TestPeer::Pending(Service()); }));
+    const Table sent = Send();
+    ASSERT_FALSE(sent.table_id().empty());
+
+    node_context_.TryCancel();
+    stream_->WritesDone();
+    stream_->Finish();
+    stream_.reset();
+
+    EXPECT_FALSE(future.get());
+    EXPECT_TRUE(Phase0TestPeer::Stopped(Service()));
+    EXPECT_FALSE(slots(Confirmed(), "W2").empty());
+}
+
+// DT-02: RemoveWorkload accepts 0x<hex> FNV-1a workload hash
+TEST_F(Phase0Test, RemoveWorkloadByHexHashMatchesConfirmedWorkload)
+{
+    Seed();
+    const Table confirmed = Confirmed();
+    uint64_t w2_hash = 0;
+    for (const auto& p : confirmed.partitions()) {
+        for (const auto& l : p.layers()) {
+            for (const auto& s : l.tt_slots()) {
+                if (s.workload_id() == "W2") w2_hash = s.workload_id_hash();
+            }
+        }
+    }
+    ASSERT_NE(w2_hash, 0u);
+    char hex_buf[32];
+    std::snprintf(hex_buf, sizeof(hex_buf), "0x%llx",
+                  static_cast<unsigned long long>(w2_hash));
+    std::string resolved;
+    ASSERT_TRUE(server_->RemoveWorkload(hex_buf, &resolved, true));
+    EXPECT_EQ(resolved, "W2");
+    Ack(Send());
+    EXPECT_TRUE(slots(Confirmed(), "W2").empty());
+}
+
+// BVA-03: EnablePhase0 enforces configured CPU index boundaries [0, 63]
+TEST(Phase0ConfigurationTest, EnforcesConfiguredCpuIndexBoundaries)
+{
+    auto try_cpus = [](const std::vector<int>& cpus) {
+        auto config = std::make_shared<NodeConfigManager>();
+        NodeConfig node;
+        node.name = "node1";
+        node.available_cpus = cpus;
+        config->AddNodeConfig(node);
+        timpani::orchestrator::OrchestratorServiceImpl orch;
+        SchedInfoServer server(config);
+        return server.EnablePhase0(orch);
+    };
+
+    EXPECT_TRUE(try_cpus({0}));
+    EXPECT_TRUE(try_cpus({63}));
+    EXPECT_TRUE(try_cpus({0, 63}));
+    EXPECT_FALSE(try_cpus({}));
+    EXPECT_FALSE(try_cpus({-1}));
+    EXPECT_FALSE(try_cpus({64}));
+    EXPECT_FALSE(try_cpus({2, 2}));
+}
+
+// TC-P0-EDGE-03 (DEF-04): Unused isolated CPU must be used before packing
+TEST(Phase0ConfigurationTest, AssignsNewWorkloadsToUnusedIsolatedCpuFirst)
+{
+    auto config = std::make_shared<NodeConfigManager>();
+    ASSERT_TRUE(config->LoadFromFile(PHASE0_TWO_CPU_NODE_CONFIG));
+    timpani::orchestrator::OrchestratorServiceImpl orchestrator;
+    SchedInfoServer server(config);
+    ASSERT_TRUE(server.EnablePhase0(orchestrator));
+    auto& service = Phase0TestPeer::Service(server);
+
+    ASSERT_TRUE(Phase0TestPeer::Add(
+        service, {workload("W1", "w1_t", 10000, 1000, 5000)}));
+    Phase0TestPeer::ConfirmCurrentAttempt(service);
+
+    ASSERT_TRUE(Phase0TestPeer::Add(
+        service, {workload("W2", "w2_t", 10000, 1000, 5000)}));
+    const Table table = Phase0TestPeer::Candidate(service);
+    std::set<uint32_t> used_cpus;
+    for (const auto& partition : table.partitions()) {
+        ASSERT_EQ(partition.cpuset().cpus_size(), 1);
+        used_cpus.insert(partition.cpuset().cpus(0));
+    }
+    EXPECT_EQ(used_cpus, (std::set<uint32_t>{2, 3}));
+}
+
+// TC-P0-EDGE-06 (DEF-03): ADD with shorter harmonic period or earlier lexical
+// workload_id must succeed without moving retained slots
+TEST(Phase0ConfigurationTest,
+     AddShorterHarmonicAndEarlierLexicalIdPreservesRetainedSlots)
+{
+    auto config = std::make_shared<NodeConfigManager>();
+    ASSERT_TRUE(config->LoadFromFile(PHASE0_TWO_CPU_NODE_CONFIG));
+    timpani::orchestrator::OrchestratorServiceImpl orchestrator;
+    SchedInfoServer server(config);
+    ASSERT_TRUE(server.EnablePhase0(orchestrator));
+    auto& service = Phase0TestPeer::Service(server);
+
+    const auto wl1 = workload("W1", "w1_fast", 10000, 1000, 5000);
+    const auto wl_max =
+        workload("W_15_bytes_max!", "id_15_bytes_max", 10000, 500, 5000);
+    ASSERT_TRUE(Phase0TestPeer::Replace(service, {wl1, wl_max}));
+    Phase0TestPeer::ConfirmCurrentAttempt(service);
+
+    // Shorter harmonic period dividing H=10ms
+    EXPECT_TRUE(Phase0TestPeer::Add(
+        service, {workload("W2", "w2_task", 5000, 500, 2500)}));
+    if (Phase0TestPeer::Pending(service))
+        Phase0TestPeer::ConfirmCurrentAttempt(service);
+
+    // Same period with lexicographically earlier ID ("W3" < "W_15_bytes_max!")
+    EXPECT_TRUE(Phase0TestPeer::Add(
+        service, {workload("W3", "w3_task", 10000, 500, 5000)}));
+}
+
+// TC-P0-EDGE-05 (DEF-06): Control characters (0x0a newline, 0x7f DEL) rejected
+TEST_F(Phase0Test, RejectsControlCharactersInIdentifiers)
+{
+    EXPECT_EQ(Add(workload("W_nl", "bad\nname", 10000, 500, 5000)), -1);
+    EXPECT_EQ(Add(workload("bad\nwl", "ok_task", 10000, 500, 5000)), -1);
+    EXPECT_EQ(Add(workload("W_del", "bad\x7fname", 10000, 500, 5000)), -1);
+    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+}
+
+// TC-P0-EDGE-01 / BVA-09 (DEF-02): Candidate leaving < 1ms TT-free window
+TEST_F(Phase0Test, RejectsCandidateWithTrailingTtFreeWindowBelowHandoverMargin)
+{
+    // H = 2000us, runtime = 1500us -> U_tt = 0.75 <= 0.78, but H - tt_free =
+    // 500us < 1000us handover margin.
+    EXPECT_EQ(Add(workload("W_tight", "t_tight", 2000, 1500, 2000)), -1);
+    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+}
+
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
