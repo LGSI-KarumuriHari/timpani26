@@ -182,13 +182,16 @@ timpani-data-sub  # terminal read-only Consumer
 --duration-s <n> | --count <n>
 --payload-slots <n>
 --payload-name <posix-shm-name>
+--payload-producer <numeric-id>          # 반복 가능, 전 process 동일 순서
+--expect-payload-source <numeric-id>      # Consumer 직속 선행마다 반복
+--startup-timeout-s <n>
 --stats-interval-ms <n>
 --fault-mode <none|duplicate|stale|future|late-ready>
 ```
 
 `--expect-class`와 `--expect-deadline-us`는 scheduler class나 DAG를 설정하는 옵션이 아니다. O/N이 게시한 metadata와 CLI 기대값이 일치하는지 검사하는 assertion이다. `datatask`가 class, predecessor, SHM metadata를 직접 생성하거나 주입해서는 안 된다.
 
-payload는 009 ABI에 추가하지 않는다. Source와 중간 Producer가 `--payload-name`의 application-owned POSIX SHM에 token별 slot을 기록하며 terminal Sink는 읽기만 한다. 기본 object 이름은 `/timpani_data_payload`이며, 체인의 모든 process가 동일한 이름과 slot count를 사용해야 한다. `--duration-s`를 쓰는 Consumer는 절대 deadline 기반 bounded wait로 종료한다.
+payload는 009 ABI에 추가하지 않는다. Source와 중간 Producer가 `--payload-name`의 application-owned POSIX SHM에 `(producer_id, token)` record를 기록하며 terminal Sink는 읽기만 한다. 기본 object 이름은 `/timpani_data_payload`다. 체인의 모든 process는 같은 payload 이름, token history depth, 순서가 같은 producer catalog를 사용해야 한다. `--expect-payload-source`는 해당 Consumer의 모든 직속 선행을 나열하며, 각 record가 모두 존재해야 검증이 성공한다. `--startup-timeout-s`는 schedule publication과 payload object 준비를 기다리는 유한 시간이며 `--duration-s`는 이 준비 완료 후부터 측정된다. 009 wait 자체는 100 ms마다 pair를 재검증한다.
 
 ## 7. 기본 4-Task 실행 예시
 
@@ -202,6 +205,7 @@ sudo ./datatask \
   --period-us 100000 \
   --work-us 2000 \
   --source-id 1 \
+  --payload-producer 1 --payload-producer 2 --payload-producer 10 \
   --duration-s 60
 
 sudo ./datatask \
@@ -211,6 +215,7 @@ sudo ./datatask \
   --period-us 100000 \
   --work-us 3000 \
   --source-id 2 \
+  --payload-producer 1 --payload-producer 2 --payload-producer 10 \
   --duration-s 60
 
 sudo ./datatask \
@@ -218,6 +223,9 @@ sudo ./datatask \
   --role successor \
   --expect-class cbs \
   --work-us 5000 \
+  --source-id 10 \
+  --payload-producer 1 --payload-producer 2 --payload-producer 10 \
+  --expect-payload-source 1 --expect-payload-source 2 \
   --duration-s 60
 
 sudo ./datatask \
@@ -225,6 +233,8 @@ sudo ./datatask \
   --role sink \
   --expect-class tt \
   --expect-deadline-us 20000 \
+  --payload-producer 1 --payload-producer 2 --payload-producer 10 \
+  --expect-payload-source 10 \
   --duration-s 60
 ```
 

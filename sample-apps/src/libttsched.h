@@ -84,6 +84,8 @@ int ttsched_wait_next_period(void);
 
 /* DDR-009 Data-Driven Pipeline API. The 009 mapping is separate from the
  * 011 /timpani_ttsched mapping and is attached lazily by ttsched_init(). */
+/* @task_name is the target CBS Source. The caller must have opened 009
+ * read-write; an adapter may release a different, explicitly named Source. */
 int ttsched_release_source(const char* task_name, uint32_t job_token);
 int ttsched_current_job_token(uint32_t* job_token);
 int ttsched_signal_ready(uint32_t job_token);

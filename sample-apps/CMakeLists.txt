@@ -105,6 +105,7 @@ if(BUILD_TESTS)
     add_executable(test_timpani_data
         tests/test_timpani_data.c
         src/libttsched.c
+        src/libtimpani_evt.c
     )
     set_target_properties(test_timpani_data PROPERTIES
         C_STANDARD 11
@@ -115,7 +116,18 @@ if(BUILD_TESTS)
     target_compile_definitions(test_timpani_data PRIVATE
         TIMPANI_TTSCHED_SHM_NAME="/timpani_ttsched_test"
         TIMPANI_DATA_NAME="/timpani_data_test"
+        TIMPANI_EVT_SHM_PATH="/timpani_evt_test"
     )
     target_link_libraries(test_timpani_data PRIVATE pthread)
     add_test(NAME sample-apps-data-protocol COMMAND test_timpani_data)
+
+    add_executable(test_datatask_payload tests/test_datatask_payload.c)
+    set_target_properties(test_datatask_payload PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+    )
+    target_include_directories(test_datatask_payload PRIVATE src)
+    target_compile_options(test_datatask_payload PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(test_datatask_payload PRIVATE ttsched pthread)
+    add_test(NAME sample-apps-payload-protocol COMMAND test_datatask_payload)
 endif()

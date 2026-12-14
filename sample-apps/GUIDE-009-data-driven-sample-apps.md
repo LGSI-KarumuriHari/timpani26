@@ -182,13 +182,16 @@ The following is the implemented sample-app interface.
 --duration-s <n> | --count <n>
 --payload-slots <n>
 --payload-name <posix-shm-name>
+--payload-producer <numeric-id>          # repeat; same order in every process
+--expect-payload-source <numeric-id>      # repeat for every direct predecessor
+--startup-timeout-s <n>
 --stats-interval-ms <n>
 --fault-mode <none|duplicate|stale|future|late-ready>
 ```
 
 `--expect-class` and `--expect-deadline-us` do not configure the scheduler class or DAG. They are read-only assertions against metadata published by Timpani-O/N. `datatask` must not create or inject class, predecessor, or SHM metadata.
 
-Payloads are not added to the 009 ABI. The Source and intermediate Producers write token-indexed slots to the application-owned POSIX SHM selected by `--payload-name`; the terminal Sink only reads them. The default object is `/timpani_data_payload`, and every process in the chain must use the same object name and slot count. A Consumer configured with `--duration-s` exits through an absolute-deadline bounded wait.
+Payloads are not added to the 009 ABI. The Source and intermediate Producers write `(producer_id, token)` records to the application-owned POSIX SHM selected by `--payload-name`; the terminal Sink only reads them. The default object is `/timpani_data_payload`. Every process must use the same object name, token history depth, and identically ordered producer catalog. `--expect-payload-source` lists every direct predecessor of a Consumer, and validation succeeds only when every expected record is present. `--startup-timeout-s` bounds the wait for schedule publication and payload readiness; `--duration-s` starts after that startup phase. The 009 wait revalidates its pair at least every 100 ms.
 
 ## 7. Basic Four-Task Run
 
@@ -202,6 +205,7 @@ sudo ./datatask \
   --period-us 100000 \
   --work-us 2000 \
   --source-id 1 \
+  --payload-producer 1 --payload-producer 2 --payload-producer 10 \
   --duration-s 60
 
 sudo ./datatask \
@@ -211,6 +215,7 @@ sudo ./datatask \
   --period-us 100000 \
   --work-us 3000 \
   --source-id 2 \
+  --payload-producer 1 --payload-producer 2 --payload-producer 10 \
   --duration-s 60
 
 sudo ./datatask \
@@ -218,6 +223,9 @@ sudo ./datatask \
   --role successor \
   --expect-class cbs \
   --work-us 5000 \
+  --source-id 10 \
+  --payload-producer 1 --payload-producer 2 --payload-producer 10 \
+  --expect-payload-source 1 --expect-payload-source 2 \
   --duration-s 60
 
 sudo ./datatask \
@@ -225,6 +233,8 @@ sudo ./datatask \
   --role sink \
   --expect-class tt \
   --expect-deadline-us 20000 \
+  --payload-producer 1 --payload-producer 2 --payload-producer 10 \
+  --expect-payload-source 10 \
   --duration-s 60
 ```
 
