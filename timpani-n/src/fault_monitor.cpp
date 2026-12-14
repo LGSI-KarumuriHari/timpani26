@@ -46,7 +46,13 @@ void FaultMonitor::clear_state() {
     std::lock_guard<std::mutex> lock(dmiss_mutex_);
     task_dmiss_counts_.clear();
     task_current_limits_.clear();
-    workload_reported_.clear();
+    gate_->reset();
+}
+
+void FaultMonitor::set_dmiss_gate(DmissReportGate* gate)
+{
+    std::lock_guard<std::mutex> lock(dmiss_mutex_);
+    gate_ = gate != nullptr ? gate : &own_gate_;
 }
 
 void FaultMonitor::poll_loop() {
@@ -84,10 +90,10 @@ int FaultMonitor::ring_buf_callback(void* ctx, void* data, size_t len) {
             if (current_dmiss > current_limit) {
                 // Workload-level policy: if any task in the workload exceeds
                 // its limit, report the entire workload. Guard against
-                // duplicate reports for the same workload.
+                // duplicate reports for the same workload; the gate is
+                // shared with the L2 path (DmissReportGate).
                 uint64_t wid_hash = event->workload_id_hash;
-                if (!self->workload_reported_[wid_hash]) {
-                    self->workload_reported_[wid_hash] = true;
+                if (self->gate_->claim(wid_hash)) {
                     should_report = true;
                     std::cerr << "[FaultMonitor] Threshold exceeded: "
                               << "workload_hash=0x" << std::hex << wid_hash

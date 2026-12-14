@@ -239,12 +239,27 @@ const timpani_evt_shm* EvtRuntime::object() const
     return owner_.object();
 }
 
+// One DMISS report per workload (DmissReportGate): a miss of a workload
+// that a TT slot or another L2 source already reported is logged only.
+bool EvtRuntime::workload_dmiss_already_reported(
+    const EvtRuntimeReport& report) const
+{
+    if (report.kind != EvtFaultKind::DMISS || config_.dmiss_gate == nullptr)
+        return false;
+    if (config_.dmiss_gate->claim(report.workload_id_hash)) return false;
+    log("L2 DMISS not reported: task=" + report.task_name +
+        " count=" + std::to_string(report.count) + ": workload " +
+        report.workload_id + " already reported a deadline miss");
+    return true;
+}
+
 void EvtRuntime::forward(const EvtFaultReport& report) const
 {
     EvtRuntimeReport out;
     out.kind = report.kind;
     out.count = report.count;
     out.task_name = report.task_name;
+    bool known = false;
     {
         // The identity stays known after removal, for a report in flight.
         std::lock_guard<std::mutex> lock(mu_);
@@ -255,8 +270,10 @@ void EvtRuntime::forward(const EvtFaultReport& report) const
             out.workload_id_hash = b.workload_id_hash;
             out.task_id_hash = b.task_id_hash;
             out.current_limit = b.current_limit;
+            known = true;
         }
     }
+    if (known && workload_dmiss_already_reported(out)) return;
     if (!on_report_) {
         log(std::string("L2 fault without a receiver: ") +
             evt_fault_kind_text(out.kind) + " task=" + out.task_name +

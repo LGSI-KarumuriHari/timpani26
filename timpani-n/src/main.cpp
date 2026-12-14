@@ -609,7 +609,12 @@ int main(int argc, char** argv)
         task_registry.scan_cgroups();
 
         // Initialize Fault Monitor
+        // One DMISS report per workload, shared by the TT path
+        // (FaultMonitor) and the L2 path (EvtRuntime): Pullpiri handles a
+        // deadline-miss fault per workload.
+        timpani::node::DmissReportGate dmiss_gate;
         timpani::node::FaultMonitor fault_monitor;
+        fault_monitor.set_dmiss_gate(&dmiss_gate);
         fault_monitor.set_ringbuf_fd(bpf_loader.get_fault_ringbuf_fd());
 
 #ifdef CONFIG_TRACE_BPF_EVENT
@@ -692,6 +697,8 @@ int main(int argc, char** argv)
         // Feature 008 P1: L2 Event object /timpani_evt with its deadline
         // monitor and fault poller. Reports go out like BPF faults. Not
         // started under Phase 0, which rejects CBS entries.
+        timpani::node::EvtRuntimeConfig evt_config;
+        evt_config.dmiss_gate = &dmiss_gate;
         timpani::node::EvtRuntime evt_runtime(
             [&node_client](const timpani::node::EvtRuntimeReport& report) {
                 std::cout << "[main] L2 fault: "
@@ -700,7 +707,8 @@ int main(int argc, char** argv)
                           << " count=" << report.count
                           << ". Forwarding fault to Timpani-O." << std::endl;
                 node_client.send_fault(to_evt_fault_info(report));
-            });
+            },
+            evt_config);
         if (!phase0_enabled) {
             evt_runtime.start();  // failure is logged; TT and CBS run on
         }

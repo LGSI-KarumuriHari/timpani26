@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "deadline_monitor.h"
+#include "dmiss_report_gate.h"
 #include "evt_fault_poller.h"
 #include "evt_shm_owner.h"
 
@@ -26,6 +27,10 @@ struct EvtRuntimeConfig {
     uint64_t poll_period_ns = EvtFaultPoller::POLL_PERIOD_NS;
     /// Log sink of the runtime, tracker and poller; empty = stderr.
     EvtLogSink log;
+    /// Asked before a DMISS report is forwarded, so a workload that a TT
+    /// slot or another L2 source already reported is not reported again.
+    /// Not owned; must outlive the runtime. Null = every source reports.
+    DmissReportGate* dmiss_gate = nullptr;
 };
 
 /// One L2 source as a table apply bound it: CbsConfig plus the worker
@@ -124,6 +129,7 @@ class EvtRuntime
     bool activate_locked(const EvtBinding& binding, Source& src);
     void deactivate_locked(const std::string& name, Source& src);
     void forward(const EvtFaultReport& report) const;
+    bool workload_dmiss_already_reported(const EvtRuntimeReport& report) const;
 
     const EvtReportCallback on_report_;
     const EvtRuntimeConfig config_;

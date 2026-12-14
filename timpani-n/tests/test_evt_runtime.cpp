@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../../sample-apps/src/timpani_evt.h"
+#include "dmiss_report_gate.h"
 #include "evt_runtime.h"
 #include "timpani_evt_test_util.h"
 
@@ -30,6 +31,7 @@
 namespace {
 
 using evt_test::Ld;
+using timpani::node::DmissReportGate;
 using timpani::node::EvtBinding;
 using timpani::node::EvtFaultKind;
 using timpani::node::EvtRuntime;
@@ -41,6 +43,7 @@ constexpr char kOther[] = "evt_rt2";
 constexpr char kWorkload[] = "wl_evt";
 constexpr char kOtherWorkload[] = "wl_other";
 constexpr uint64_t kWorkloadHash = 0x1111;
+constexpr uint64_t kOtherWorkloadHash = 0x3333;
 constexpr uint64_t kTaskHash = 0x2222;
 constexpr uint32_t kDeadlineUs = 5000;
 constexpr uint32_t kPeriodUs = 18000;
@@ -615,6 +618,138 @@ TEST_F(EvtRuntimeTest, RemovedSourceIsNoLongerReported)
     EXPECT_EQ(Ld(sl->cnt.mit_viol), 2u);
     EXPECT_EQ(r.count, 0u);
     EXPECT_EQ(reports.CountOf(EvtFaultKind::MIT_VIOLATION), 0u);
+}
+
+// ---- one DMISS report per workload (DmissReportGate) ----
+
+// A source that misses within a few scans: D = 1 ms, DMISS limit 1.
+EvtBinding MissingSource(const std::string& task, const std::string& workload,
+                         uint64_t workload_hash)
+{
+    EvtBinding b = Binding(task, kShortDeadlineUs, kPeriodUs, 1, workload);
+    b.workload_id_hash = workload_hash;
+    return b;
+}
+
+// A runtime that asks a gate before it forwards a DMISS report.
+class EvtRuntimeGateTest : public EvtRuntimeTest
+{
+  protected:
+    EvtRuntimeConfig GatedConfig()
+    {
+        EvtRuntimeConfig c = TestConfig(&logs);
+        c.dmiss_gate = &gate;
+        return c;
+    }
+
+    void StartGated(const std::vector<EvtBinding>& bindings)
+    {
+        std::vector<std::string> names;
+        for (const auto& b : bindings) names.push_back(b.task_name);
+        ASSERT_TRUE(gated.start());
+        gated.begin_table(names);
+        for (const auto& b : bindings) ASSERT_TRUE(gated.bind_source(b));
+        EXPECT_TRUE(gated.finish_table().empty());
+        timpani_evt_init();  // map the new object, as an app restart would
+    }
+
+    // Waits until the monitor marked @n Jobs of @task late.
+    bool WaitForMissed(const char* task, uint64_t n)
+    {
+        const auto end = std::chrono::steady_clock::now() + kReportWait;
+        while (std::chrono::steady_clock::now() < end) {
+            const timpani_evt_slot* sl = SlotNamed(gated, task);
+            if (sl != nullptr && Ld(sl->cnt.missed) >= n) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
+
+    // Stops the runtime first: its threads write the log lines.
+    bool LoggedAfterStop(const std::string& part)
+    {
+        gated.stop();
+        for (const auto& line : logs)
+            if (line.find(part) != std::string::npos) return true;
+        return false;
+    }
+
+    DmissReportGate gate;
+    EvtRuntime gated{[this](const EvtRuntimeReport& r) { reports.Add(r); },
+                     GatedConfig()};
+};
+
+TEST_F(EvtRuntimeGateTest, SecondSourceOfAReportedWorkloadIsNotReported)
+{
+    // Arrange: two sources of one workload, each with limit 1
+    StartGated({MissingSource(kTask, kWorkload, kWorkloadHash),
+                MissingSource(kOther, kWorkload, kWorkloadHash)});
+
+    // Act: both pass their limit
+    Post(kTask, 2);
+    Post(kOther, 2);
+    ASSERT_TRUE(WaitForMissed(kTask, 2));
+    ASSERT_TRUE(WaitForMissed(kOther, 2));
+    const EvtRuntimeReport r =
+        reports.WaitFor(EvtFaultKind::DMISS, kReportWait);
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert: one report for the workload; the other miss is only logged
+    EXPECT_EQ(r.workload_id_hash, kWorkloadHash);
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 1u);
+    EXPECT_TRUE(gate.is_reported(kWorkloadHash));
+    EXPECT_TRUE(LoggedAfterStop("already reported"));
+}
+
+TEST_F(EvtRuntimeGateTest, SourcesOfDifferentWorkloadsAreReportedEach)
+{
+    // Arrange
+    StartGated({MissingSource(kTask, kWorkload, kWorkloadHash),
+                MissingSource(kOther, kOtherWorkload, kOtherWorkloadHash)});
+
+    // Act
+    Post(kTask, 2);
+    Post(kOther, 2);
+    ASSERT_TRUE(WaitForMissed(kTask, 2));
+    ASSERT_TRUE(WaitForMissed(kOther, 2));
+    reports.WaitFor(EvtFaultKind::DMISS, kReportWait);
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 2u);
+    EXPECT_FALSE(LoggedAfterStop("already reported"));
+}
+
+TEST_F(EvtRuntimeGateTest, WorkloadReportedByTheTtPathIsNotReportedAgain)
+{
+    // Arrange: a TT task of the workload already reported its DMISS
+    ASSERT_TRUE(gate.claim(kWorkloadHash));
+    StartGated({MissingSource(kTask, kWorkload, kWorkloadHash)});
+
+    // Act: the L2 source of the same workload passes its limit
+    Post(kTask, 2);
+    ASSERT_TRUE(WaitForMissed(kTask, 2));
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert: counted on the node, not reported
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 0u);
+    EXPECT_TRUE(LoggedAfterStop("already reported"));
+}
+
+TEST_F(EvtRuntimeGateTest, MitViolationOfAReportedWorkloadIsStillReported)
+{
+    // Arrange: the gate is for DMISS only
+    ASSERT_TRUE(gate.claim(kWorkloadHash));
+    StartGated({Binding(kTask, kLongDeadlineUs, kMitWindowUs, 1)});
+
+    // Act: three Events back to back, two of them violate the MIT
+    Post(kTask, 3);
+    const EvtRuntimeReport r =
+        reports.WaitFor(EvtFaultKind::MIT_VIOLATION, kReportWait);
+
+    // Assert
+    EXPECT_EQ(r.count, 2u);
+    EXPECT_EQ(r.task_name, kTask);
 }
 
 }  // namespace
