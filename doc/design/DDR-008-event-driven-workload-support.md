@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT
 # DDR-008: Event-Driven Workload Support — Design Decision Record
 
 **Date:** 2026-11-11
-**Last modified:** 2026-11-26 (poster and producer term clean-up, final review corrections)
-**Status:** Draft (Proposal, Phase 1 decisions pending confirmation)
-**Version:** v3.4
+**Last modified:** 2026-12-14 (decisions D-25 to D-29 after the P1 implementation; state of D-01 to D-24)
+**Status:** Draft (P1 decisions D-25 to D-29 made by the Project Leader; P1 (basic operation, DDR-008 D-26) is implemented: merged in develop_1.0 by PR #87, with follow-up in open PR #104 and PR #105. The state of each requirement is in STATUS-008. Section 2.0 gives the state of D-01 to D-24.)
+**Version:** v3.5
 **Author:** Human + AI
 **Related requirements:** [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-008](SRS-008-event-driven-workload-support.md), SRS-000 `REQ-FUN-004/009/013/014`, `REQ-NFR-003/004`, `REQ-ED-001`
 **P1 contract amendment:** [P1-008](P1-008-event-job-contract-amendment.md), [Feature support Issue #53](https://github.com/eclipse-timpani/timpani26/issues/53)
@@ -18,22 +18,23 @@ SPDX-License-Identifier: MIT
 > This document is the **canonical document** of `DDR-008`, which SRS-000 refers to. The earlier review draft (not in the repository, SOME/IP-specific) is retired. The "DDR-008 §2.3 / LLD §1.3 / FR-041" cited by PR #50 to #52 is superseded by this document.
 > Each decision has a **D-NN** number and records its Phase (P1/P2), alternatives, and consequences. HLD and LLD reference D-NN and do not re-argue the decisions.
 > Withdrawn items (F-3, F-8) keep their numbers and point to their replacements. Numbers are not reused.
-> All designs in this document are proposals for review. They are not implemented or verified on a Linux target. The public API, SHM layout, protobuf fields, and numeric limits require Project Leader approval.
+> Decisions D-01 to D-24 were written as proposals before the implementation. Section 2.0 gives their state after the P1 implementation, and D-25 to D-29 record the decisions made since. Numeric limits stay candidate values.
 
 ---
 
 ## Summary
 
+- After the P1 implementation: D-25 (separate library), D-26 (P1 scope), D-27 (DMISS report unit), D-28 (no I/O in a real-time job), D-29 (protobuf scope, MIT input). Section 2.0 gives the state of D-01 to D-24.
 - TIMPANI is designed to correspond to the **common Event/Job model** in REQ-008 §2 (Event source, Event, Job, lifecycle states and outcomes, rules R1 to R4, invariant I1). It is structured as three layers, **model / connection and observation / enforcement**. Model terms are defined independently of OS, scheduler, and library mechanisms (D-01).
-- **One Event – one Job**: For each Event that the app's input adapter explicitly posts, one independent Job is created. The worker receives one Event with `ttsched_evt_wait()`, starts the Job, and always ends it with `ttsched_evt_done()`. Batch consumption (processing n pending items) and implicit completion at the next wait are not used (D-18).
-- **Explicit Event connection** (libttsched v2 + SHM v2): It provides a fixed-size Event record ring and inline payloads (candidate: 8 entries, 64 B). On acceptance, it fixes the identifier `(gen, seq)` and the absolute deadline, and it defines the meanings of rejection, overflow, cancellation, re-registration, and restart. The poster is limited to one per source (D-03, D-19).
+- **One Event – one Job**: For each Event that the app's input adapter explicitly posts, one independent Job is created. The worker receives one Event with `timpani_evt_wait()`, starts the Job, and always ends it with `timpani_evt_done()`. Batch consumption (processing n pending items) and implicit completion at the next wait are not used (D-18).
+- **Explicit Event connection** (separate library `libtimpani_evt` with its own SHM object `/timpani_evt`, D-25): It provides a fixed-size Event record ring and inline payloads (candidate: 8 entries, 64 B). On acceptance, it fixes the identifier `(gen, seq)` and the absolute deadline, and it defines the meanings of rejection, overflow, cancellation, re-registration, and restart. The poster is limited to one per source (D-03, D-19).
 - **The deadline is the arrival time + D** (the absolute deadline). The new DeadlineMonitor of TIMPANI-N detects the passing of the deadline without waiting for completion, including during queue waits, execution, preemption, throttling, and CPU idle, and it counts each Job only once. It defines the completion time and the race rules with monitoring (D-20).
 - BPF observes **execution intervals** (from kernel activation to voluntary sleep), and it is responsible only for CBS budget enforcement, CPU pinning, and TT protection. BPF does not define Jobs, and it does not make the MIT check or the L2 DMISS determination (D-02).
 - CBS replenishment is an **activation-based replenishment window** (D-04). Property P-a states its preconditions, such as `T_s ≤ MIT`, `D ≤ MIT`, and no blocking. MIT violations are counted and reported on an arrival basis, and they do not reject the Event (D-05). The budget is granted per window, not per Job.
-- The admission test is a utilization and **FIFO blocking sum sufficient condition**. It includes the delay `L_del_max` from arrival to the first dispatch and the tick overrun `δ_ovr`. One admission formula applies to all L2 tasks. CBS budget management and Event/Job management are complementary responsibilities of the same L2 worker. Without explicit Event connection, CBS budget management, CPU pinning, and execution-interval observation are still maintained, but they are not described as equivalent to per-Event deadline support (D-09, D-21).
-- Faults: DMISS comes from the DeadlineMonitor, worker termination, and cleanup paths; BUDGET_EXCEED comes from BPF; and MIT_VIOLATION comes from slot counting. Reporting is divided into a lossless counting path and a best-effort detail path (D-10). Proto changes are limited to field additions, and every change is subject to explicit approval (D-11).
-- P1 limitation: A Job that blocks has its deadline monitored, but the admission test does not guarantee it. If the poster dies, one `accepted` count may be lost. While the daemon is down, there is no deadline detection. The numbers are candidate values that require agreement and measurement.
-- Status: Draft. Candidate numeric values, public API, SHM, and proto changes, and the DeadlineMonitor PoC are before approval and measurement, and they are neither implemented nor verified.
+- The admission test is a sufficient condition: a utilization part (P1) and a **FIFO blocking sum** (condition (3), P2 by D-26). It includes the delay `L_del_max` from arrival to the first dispatch and the tick overrun `δ_ovr`. One admission formula applies to all L2 tasks. CBS budget management and Event/Job management are complementary responsibilities of the same L2 worker. Without explicit Event connection, CBS budget management, CPU pinning, and execution-interval observation are still maintained, but they are not described as equivalent to per-Event deadline support (D-09, D-21).
+- Faults: DMISS comes from the DeadlineMonitor, worker termination, and cleanup paths; BUDGET_EXCEED comes from BPF; and MIT_VIOLATION comes from slot counting. Reporting is divided into a lossless counting path and a best-effort detail path (D-10). The detail path is P2 (D-26). Proto changes are limited to field additions, and every change is subject to explicit approval (D-11).
+- P1 limitation: A Job that blocks has its deadline monitored, but the admission test does not guarantee it. If the poster dies, one `accepted` count may be lost. While the daemon is down, there is no deadline detection. Detecting a worker that exits is a recorded P1 limit (D-26). The numbers are candidate values that require agreement and measurement.
+- Status: P1 is implemented: merged in develop_1.0 by PR #87, with follow-up in open PR #104 and PR #105. Numeric values are candidates until measured. The state of each requirement is in STATUS-008.
 
 ---
 
@@ -64,6 +65,37 @@ The 2026-11-10 draft (commit `9209bc5`) defined a Job by kernel sleep boundaries
 ---
 
 ## 2. Decisions
+
+### 2.0 State of D-01 to D-24 after the P1 Implementation (2026-12-14)
+
+The state is read from the code of develop_1.0 (merged by PR #87) and from open PR #104 and PR #105 where noted. The decision bodies below are not changed. Names: `libtimpani_evt` and `timpani_evt_*` (D-25).
+
+| Decision | State | Note |
+|:--|:--|:--|
+| D-01 | Holds | The model and the three layers hold. The Event API is in `libtimpani_evt`. `examples/someip/src/libtimpani_rt.cpp` is still in the tree. |
+| D-02 | P2 in part (D-26) | The activation and the state machine are built. The execution-interval record at quiescent is not built (P2). |
+| D-03 | Changed in part by D-25 | The API is `timpani_evt_*` in `libtimpani_evt`, with object `/timpani_evt` and 32 slots. `libttsched` is unchanged. |
+| D-04 | Holds | The activation window with `CBS_ACT_TOL_US` (50 us) and the promotion are built. Rules 2 and 6 were not re-checked. |
+| D-05 | Changed in part by D-29 | The arrival-based count, with no rejection, is built. The MIT is the task period. There is no BPF MIT check. |
+| D-06 | Built differently | Per-CPU L2 queues are built. `select_cpu` returns `prev_cpu` when the assigned CPU is not isolated. `PROMOTE_BUDGET` is 16. |
+| D-07 | Holds (kick flag value not checked in this review) | The Replenisher thread and `timpani_replenish_kick` (flag 0) are built. The on-target PoC (OI-9) was not re-checked. |
+| D-08 | Built differently | The per-CPU queues use plain insertion order. The activation-time (vtime) key is not used. |
+| D-09 | P2 in part (D-26) | develop_1.0 checks the per-CPU utilization bound; the minimum gap only warns. Open PR #104 adds the L2 parameter checks, the reject reasons and the limit of 16 per CPU. Condition (3) is P2. |
+| D-10 | P2 in part (D-26) | The counting, BUDGET_EXCEED and MIT_VIOLATION paths are built. Flags and miss detail are not built. The workload DMISS gate (D-27) is in open PR #104. |
+| D-11 | Changed in part by D-29 | Built: the FaultType values and `count`. Not added: the MIT field, flags, `job_gen`/`job_seq`, and the CbsConfig CPU and MIT fields. |
+| D-12 | Built differently | develop_1.0 scans once at startup, with no periodic rescan. Open PR #104 applies the stored table again from the 1 s main loop of TIMPANI-N when a missing task appears. |
+| D-13 | Holds | There is no watchdog or silence monitor. `WATCHDOG` is only a reserved value (P2). |
+| D-14 | Not re-checked | The DDR-005 text was not checked. |
+| D-15 | Holds | The Event library is C in `sample-apps`. `timpani_rust` has no Event code. |
+| D-16 | P2 in part (D-26) | The cumulative statistics in each slot are built and stay P1. The Job record and `job_trace_rb` are not built. |
+| D-17 | Holds; names changed (D-25); rules not re-checked | The `/timpani_evt` object has no slot `kind`; a slot is active or not (D-25). Rules (a) to (h) were not re-checked one by one. |
+| D-18 | Holds; names changed (D-25) | One Event per wait. `done` is required. `wait` returns E_STATE while a Job is open. |
+| D-19 | Holds; names changed (D-25) | Queue depth 8, payload 64 B, 128 B record. The object has 32 slots and is 38,976 bytes. |
+| D-20 | Built differently | A 1 ms scan at FIFO 97 with one CAS per Job. The miss-record queue and the THROTTLED fill are not built (P2). Reporting is by counter polling. |
+| D-21 | Holds | There is no classification field in either protocol or in the code. |
+| D-22 | Holds | CBS replenishment uses `T_s`. With no TT periods the table hyperperiod is 0 (OI-25 open). Of the verification named in D-22, AC-008-18 is P2 (REQ-008 section 5). |
+| D-23 | Holds | The code keeps detection and counting only, with no cause classification (P2 decision). |
+| D-24 | Not built (P1) | The isolated-CPU check exists. The allowed-set check and the explicit failure (AC-008-19) are not built. Open PR #104 does not add them. |
 
 ### D-01. Common Event/Job Model and Three-Layer Structure (Transport-Neutral) — P1
 
@@ -102,6 +134,8 @@ The common terms take [REQ-008 §2](REQ-008-event-driven-workload-support.md#2-c
 
 ### D-02. Kernel Observation: BPF Execution-Interval Observer — P1
 
+> **State (2026-12-14):** P2 in part (D-26): the state machine is built; the execution-interval record at quiescent is P2 and not built.
+
 **Decision**: BPF maintains a state machine for each task's **execution interval**. An execution interval starts at kernel activation (waking from sleep and becoming runnable) and ends at voluntary sleep after the first execution. **An execution interval is not a Job.** Job boundaries are set only by the worker's explicit calls (D-03). Code identifiers can keep the `job_` prefix, but their meaning is an execution interval.
 
 The states are {SLEEP, ACTIVE}. TaskMeta has `run_seq`, `t_act`, `t_start`, `bind_gen`, and flags. The transitions are as follows.
@@ -138,6 +172,8 @@ The public calls are called post, Event wait (wait), and done (done) (REQ-008 §
 ---
 
 ### D-03. Explicit Event Connection: libttsched v2 API and SHM v2 Slots — P1 (proposed change to the public API and SHM, requires Project Leader approval)
+
+> **State (2026-12-14):** Changed in part by D-25: the API is `timpani_evt_*` in the separate library `libtimpani_evt`, with its own object `/timpani_evt` (32 slots). `libttsched` is unchanged. The semantics of the four calls stay as written here.
 
 **Decision**: Extend the existing `libttsched` (SHM object, task slots, futex) to v2. Apps make Event-level connections with `ttsched_evt_open`, `ttsched_evt_post`, `ttsched_evt_wait`, and `ttsched_evt_done`. The signatures below are **a proposal, subject to approval**. LLD-008 defines the detailed structures and error codes.
 
@@ -248,6 +284,8 @@ This configuration passes the admission formula (D-09). That is, under grid alig
 
 ### D-05. MIT: Arrival-Based Counting and Reporting, No Rejection — P1
 
+> **State (2026-12-14):** Changed in part by D-29: the MIT is the task `period`; no `min_inter_arrival_us` input is in P1. The arrival-based count, and the rule that violations are not rejected, are built as written.
+
 **Decision**: The MIT is an **arrival** constraint of the Event source (REQ-008 §2.6). Counting is done at the arrival boundary, that is, on the posting path. No activation-based MIT check is kept. The MIT check and the emission of `MIT_VIOLATION` are removed from BPF.
 
 - **Check**: In the arrival step of the posting protocol, if $t_{arr} - last\_arr\_ns < MIT - tol_{mit}$, the slot's `mit_viol` is incremented and `last_viol_ns = t_arr` is recorded. Only the poster writes this value (D-19).
@@ -315,6 +353,8 @@ In P2, the key changes to the absolute deadline to switch to **EDF**, and the ad
 
 ### D-09. Admission Sufficient Condition (P1): Utilization + FIFO Blocking Sum — One Formula, All L2 Tasks
 
+> **State (2026-12-14):** P2 in part (D-26): condition (3) is P2. develop_1.0 checks only the per-CPU utilization bound; the minimum gap only warns. Open PR #104 adds the L2 parameter checks, the reject reasons and the limit of 16 L2 tasks per CPU. No decision in this document removes that limit.
+
 **Decision**: TIMPANI-O verifies all of the following for CPU $k$.
 
 ```text
@@ -365,6 +405,8 @@ Condition (3) is checked again not only for the newly added task, but for **all*
 
 ### D-10. Fault Sources, Classification, and Reporting Paths — P1
 
+> **State (2026-12-14):** P2 in part (D-26): flags and the miss detail are not built. The counting, BUDGET_EXCEED and MIT_VIOLATION paths are built. The DMISS report rule changes under D-27 (once per workload; the gate is in open PR #104).
+
 **Decision**
 
 - **Sources and paths**
@@ -414,6 +456,8 @@ Condition (3) is checked again not only for the newly added task, but for **all*
 
 ### D-11. proto Change Scope (P1, field additions only, all subject to explicit approval)
 
+> **State (2026-12-14):** Changed in part by D-29: the FaultType values and `FaultInfo.count` are merged (PR #87). The MIT field, the flags, `job_gen`/`job_seq`, and the CbsConfig CPU and MIT fields are not added in P1.
+
 **Decision**: protobuf changes only add fields, and existing numbers are not changed. **All protobuf changes require explicit approval.** If an item is not approved, the corresponding function reports only counts or is implemented without that function. Numbers are finalized in LLD-008.
 
 | File | Change | Phase | Status |
@@ -437,6 +481,8 @@ Condition (3) is checked again not only for the newly added task, but for **all*
 ---
 
 ### D-12. Late Binding: Revival of TaskRegistry + Periodic Rescan — P1
+
+> **State (2026-12-14):** Built differently. develop_1.0 scans once at startup and has no periodic rescan. Open PR #104 adds late binding: the stored table is applied again from the 1 s main loop when a missing task appears, not by a 500 ms rescan.
 
 **Decision**: Restore the abandoned `TaskRegistry` as the identification module. When a table is applied, it keeps the names of unresolved L2/TT tasks. It rescans `/proc/*/comm` and `/proc/*/task/*/comm` at a 500 ms period (configurable), and as soon as a task is found, it performs BPF registration, `SCHED_EXT` application, and SHM slot binding (`T_bind` ≤ 1 s). When the disappearance of a TID is detected (`/proc/<pid>/task/<tid>` absent, or the BPF `exit_task` callback), it cleans up the state and returns the task to the unresolved list. The `bind_gen` of the termination record prevents a late termination of a previous binding from releasing a new binding (D-17).
 
@@ -465,6 +511,8 @@ Condition (3) is checked again not only for the newly added task, but for **all*
 ---
 
 ### D-16. Observation Output: Job Records, Execution-Interval Records, Mandatory Statistics — P1
+
+> **State (2026-12-14):** P2 in part (D-26): the Job record and the execution-interval trace (`job_trace_rb`) are not built. The cumulative statistics in each slot are built and stay P1.
 
 **Decision**: Observation output is divided into three kinds. Mandatory statistics are unrelated to the trace settings.
 
@@ -564,6 +612,8 @@ Condition (3) is checked again not only for the newly added task, but for **all*
 
 ### D-20. Deadline Detection Without Waiting for Completion: Arrival-Based Absolute Deadline, DeadlineMonitor — P1
 
+> **State (2026-12-14):** Built differently. DeadlineMonitor is a 1 ms periodic scan at FIFO 97 with one CAS per Job. The miss-record queue and the THROTTLED fill are not built (P2, D-26); reporting is by counter polling.
+
 **Decision**
 1. **Deadline**: The absolute deadline is $t_{dl} = t_{arr} + D$ and is fixed at acceptance. It is not moved later because of activation, replenishment, resumption, or re-registration. **The activation time + D is not used as a substitute deadline.**
 2. **Start of monitoring**: Monitoring starts at the first acceptance. It does not wait for the worker to start. Acceptance happens only when a managed worker exists (D-17 (c)).
@@ -645,6 +695,8 @@ A timer expiry and the actual execution of detection are different. Because of s
 
 ### D-24. Application Abstraction and Execution Environment Assumptions — P1
 
+> **State (2026-12-14):** Not built (P1). The isolated-CPU check exists. The allowed-set check and the explicit failure (AC-008-19) are not built; open PR #104 does not add them.
+
 - **P1:** The TIMPANI dependency can be hidden behind the app's input adapter or library wrapper. The core does not know SOME/IP semantics, and the worker uses the common Event/Job contract. However, at some layer, arrival, Event identification, and Job start/end must be stated explicitly. The same information is not inferred automatically from a kernel wake-up of an arbitrary app alone (D-01 to D-03, D-18).
 - **Follow-up investigation:** A fully transparent connection with no app change at all is not a P1 guarantee. Even if a wrapper or middleware hook is chosen, its observation accuracy, cost, and failure handling are to be verified separately.
 - **P1 environment check:** Distinguish the PID/TID, name, actual CPU, policy, allowed mask, and cgroup of L1/L2 threads and of the receiving and vsomeip threads. `sched_setaffinity` cannot take a thread outside `cpuset.cpus.effective`, and root cannot bypass this constraint. Do not confirm the cause from `EINVAL` alone; check the online CPUs, the mask, and the target cgroup together.
@@ -661,6 +713,65 @@ A timer expiry and the actual execution of detection are different. Because of s
 
   The Linux documentation states the constraint that, when `CONFIG_RT_GROUP_SCHED=y`, all RT threads must be in the root cgroup in order to activate the `cpu` controller. Therefore, whether FIFO/RR placement in a non-root threaded cpuset and use of the `cpu` controller can coexist must be confirmed on the target, and cpuset separation itself is not equated with activation of the `cpu` controller.
 
+### D-25. Separate Event Library `libtimpani_evt` with Its Own SHM Object — P1 (Project Leader decision 2026-12-07; supersedes D-03 in part)
+
+**Decision**
+- The application interface of L2 (Event and CBS) tasks is a new library, `libtimpani_evt`, with its own POSIX shared memory object `/timpani_evt`. `libttsched` and `/timpani_ttsched` stay as they are and serve TT (L1) only.
+- API: `timpani_evt_init`, `timpani_evt_open`, `timpani_evt_post`, `timpani_evt_wait`, `timpani_evt_done` (header `sample-apps/src/timpani_evt.h`). The meaning of open, post, wait and done, the return codes (E_INACTIVE -1, E_FULL -2, E_INVAL -3, E_STATE -4), the required `done`, one worker thread per source and one poster per source are those of D-03, D-18 and D-19; only the prefix is `timpani_evt_` / `TIMPANI_EVT_`. A worker that gets E_INACTIVE from wait calls `timpani_evt_init()` again after a short back-off.
+- Object: TIMPANI-N creates and owns `/timpani_evt`. It has 32 slots. One slot is one Event source with a ring of 8 Event records and an inline payload of at most 64 bytes (the constants of D-19). A slot is active or not; there is no TT slot and no slot kind in this object. Magic "TEVT", layout version 1, object size 38,976 bytes.
+- Reason (Project Leader): the name `libttsched` says TT, and this work is L2. A separate object also removes the ABI break for TT applications, the clash with the layout version of the TT object (already version 2 for DDR-011), and changes to the TT writer.
+- What it supersedes in D-03: "extend the existing `libttsched` to v2", the "SHM v2 slots" header and slot kind and the candidate of 64 slots, the verdict on alternative (v) (a separate library is now adopted), and the consequence that consumers of `libttsched.h` must be recompiled. What stays from D-03: the semantics of the four calls, the worker loop, the thread rule, the poster rule, the cost bound and the trust scope.
+- The Rust copy under `timpani_rust/` is not changed.
+
+**Alternatives**
+| Alternative | Advantages | Disadvantages | Verdict |
+|:--|:--|:--|:--|
+| (a) Extend libttsched to v2 (D-03) | One library and one object | ABI break for TT applications, layout version clash with the TT object, the name | Not adopted (Project Leader decision 2026-12-07) |
+
+**Consequences**: SRS-008 FR-L-001 and FR-L-005 are changed (v4.4). HLD-008 section 3.4 and 6.2 and LLD-008 section 5.6 and 6 describe the earlier structure; their "P1 as implemented" sections give the mapping. State: merged (PR #87).
+
+### D-26. P1 Scope: Basic Event-Driven Operation — P1 and P2 (Project Leader decisions 2026-12-07 and 2026-12-09)
+
+**Decision**
+- **P1 = basic event-driven operation.** (1) A posted Event becomes exactly one Job, or it is rejected and counted. (2) The contract violations deadline miss (DMISS), budget exceed (BUDGET_EXCEED) and MIT violation are detected, counted and reported to Pullpiri with the identity of the task, the node and a time. The basic operation is: an L2 task is declared with MIT, budget, deadline and CPU; the request is accepted or rejected per CPU; one Event gives one Job; the three violations are detected, counted and reported; the samples show it.
+- **P2 = everything beyond detecting and reporting.** Cause classification (miss detail, flags such as MIT_RELATED), reaction and recovery, time isolation guarantees, diagnosis (Job record, Job log, trace channel, histograms), and quantitative bounds with their measurement.
+- **Test for one item:** does the basic operation fail, or stay unobservable, without it? If yes it is P1, if no it is P2.
+- **`P1*`** marks an item with a basic part in P1 and a remaining part in P2 (a bound, a measurement, a diagnostic output). The cut of each `P1*` requirement is listed in SRS-008 section 1.6.
+- A phase says what is in scope. It does not say what is built or verified. The implementation and verification state of each requirement is in STATUS-008.
+- Numeric values in the documents stay candidate values. A protobuf change and a BPF change need explicit Project Leader approval in either phase.
+- Recorded P1 limits: no detection of a worker that exits; while TIMPANI-N is down no deadline is detected.
+- Consequences: REQ-008 section 0.1 is rewritten (v5.4). SRS-008 sets the phase of each requirement by this rule and lists the cut of each `P1*` requirement (v4.4). These parts of earlier decisions are P2: the execution-interval record of D-02; flags and the detail path of D-10; the Job record, the execution-interval record and the trace channel of D-16 (the cumulative counters stay P1); the miss record queue and the THROTTLED fill of D-20; condition (3) of D-09, the deadline condition with the FIFO blocking sum, which is formula 1 of SRS-008 FR-O-013 (the per-CPU utilization bound and the parameter conditions stay P1). The bounds of the TMG and TIM items are P2; the behaviour they bound is P1.
+- Basis: Project Leader decisions of 2026-12-07 (scope rule) and 2026-12-09 (test).
+
+### D-27. DMISS Report Unit: Judged per Task, Reported Once per Workload — P1 (Project Leader decisions 2026-12-08 and 2026-12-14)
+
+**Decision**
+- A deadline miss is counted once per Job (D-20). It is judged per task, a TT task or an Event source, against the limit of that task (`max_dmiss`). The report to TIMPANI-O and Pullpiri is sent once per workload, for the task that crosses its limit first, TT or L2. Later misses of that workload are written to the node log only. The gate opens again when a new table is applied.
+- Reason: Pullpiri handles a DMISS fault per workload.
+- MIT_VIOLATION and BUDGET_EXCEED reports are not gated.
+- This changes the threshold rule of D-10 (report per source and registration).
+
+**Consequences**: State: develop_1.0 reports TT per workload and L2 per source registration, each on its own. The common gate (`DmissReportGate`) is in open PR #104. Known leftover: an L2 source reports once per registration, so a retained source that was held back by the gate stays silent after a new table.
+
+### D-28. No Network or Write Work in a Real-Time Job — P1 (Project Leader decision 2026-12-09)
+
+**Decision**
+- A TT job and an L2 Job only compute. Output (print, log write) and network send are done by a separate thread of the application that is not a real-time task; the job hands the data over through a lock-free ring. TIMPANI does not enforce this; it is a rule for applications and for the samples.
+- Reason: a write or send that blocks inside the job keeps the real-time thread in the kernel past its job end (seen as a TT task stalled behind a CBS task, issue #88).
+
+**Consequences**: State: open PR #105 applies this rule to the FCW sample (helper threads `radar_tx` and `fcw_log`, a single-producer single-consumer ring of 64 records; a full ring drops the record and counts it) and to `cbstask` and `sample_apps`.
+
+### D-29. P1 Protobuf Scope and MIT Input — P1 (Project Leader approval of the minimum change, 2026-12-07)
+
+**Decision**
+- The protobuf changes of P1 are the FaultType values `BUDGET_EXCEED` and `MIT_VIOLATION` and the field `FaultInfo.count` (node_control field 10, schedinfo field 7). Nothing else is added in P1.
+- Not added: `TaskInfo.min_inter_arrival_us`, a MIT or CPU field in `CbsConfig`, `flags`, `job_seq` and `job_gen` in FaultInfo, `timestamp_ns` in the schedinfo FaultInfo (field 6 is kept free).
+- Therefore, in P1: the MIT of an L2 source is the `period` of the task (so $T_s \le MIT$ holds by construction and the check that remains is $D \le MIT$); the CPU of a CBS entry is taken from the partition cpuset of the table; the time of a fault report is the existing `timestamp_ns` of the node_control FaultInfo (filled by open PR #104).
+- Open: a dedicated MIT input field. It needs a protobuf approval; it is P2 unless the Project Leader decides otherwise.
+- This changes the MIT source of D-05 and the field list of D-11.
+
+**Consequences**: State: the protobuf changes are merged (PR #87).
+
 ---
 
 ## 3. Consequences
@@ -676,7 +787,7 @@ A timer expiry and the actual execution of detection are different. Because of s
 - Mandatory statistics are unrelated to trace settings.
 
 ### 3.2 Negative / Cost
-- There is an ABI break in `libttsched` v2 and SHM (recompilation required). The public API, SHM layout, and queue constants are subject to approval (D-03, D-19).
+- The planned ABI break in `libttsched` v2 and SHM (recompilation required) is withdrawn (D-25). The public API, the SHM layout, and the queue constants were approved by the Project Leader on 2026-12-07 (D-25; constants D-19). Note (D-25): with the separate library `libtimpani_evt` and object `/timpani_evt`, no ABI break of `libttsched` occurs.
 - The worker must call `done`. The app must implement the input adapter.
 - BPF changes (the execution-interval state machine, per-CPU DSQs, fault transitions) and new threads (DeadlineMonitor, Replenisher) widen the verification scope of timpani-n. PoCs (OI-9, monitor PoC) are required.
 - The admission rate of the admission formula becomes lower, because $\delta_{ovr}$ and $L_{del\_max}$ are included, and this is especially so in multi-L2 configurations (P2 EDF, HRTICK review).
@@ -685,7 +796,7 @@ A timer expiry and the actual execution of detection are different. Because of s
 - Arrivals beyond the queue limit QDEPTH are rejected as overflow. The limit value requires measurement.
 - A server that violates the MIT or exceeds its budget has its window pushed behind the arrival phase, and the response time of that task itself increases until the first activation or promotion after the window ends (D-04 "Behavior after a violation"). If arrivals keep falling inside the window, the return is delayed, and that delay is a measurement item.
 - Each L2 `task_id` is assigned a fixed SHM slot for the lifetime of the daemon, so a workload whose names change often can exhaust the slots.
-- This is a design stage, and it is not implemented. The design assumptions and numbers are candidates until measured.
+- This section describes the state before the P1 implementation; the current state is in section 2.0 and STATUS-008. The design assumptions and numbers are candidates until measured.
 
 ### 3.3 Follow-up Decisions Needed (P2 or OI)
 
@@ -708,8 +819,9 @@ A timer expiry and the actual execution of detection are different. Because of s
 
 ### 3.4 Open Items (approval, measurement, or confirmation required)
 
-- **Numeric candidate values (agreement and measurement required)**: `TTSCHED_EVT_QDEPTH` 8, `TTSCHED_EVT_PAYLOAD_MAX` 64 B, `DL_SCAN_PERIOD_US` 1000, detection latency upper bound 2 ms, reporting latency upper bound 200 ms, $L_{post}$ 50 µs, $L_{del\_max}$ 100 µs, $\delta_{ovr}$ 1 ms (HZ=1000), `tol` 50 µs, `tol_mit` 0, SHM slot count 64, object size limit 256 KiB, DeadlineMonitor priority 97 (Replenisher 98), back-off 10 ms.
-- **Approval**: The public API (`ttsched_evt_*`), SHM v2, queue constants, and all protobuf changes (D-03, D-11, D-19).
+- **Numeric candidate values (agreement and measurement required)**: `TIMPANI_EVT_QDEPTH` 8, `TIMPANI_EVT_PAYLOAD_MAX` 64 B, `DL_SCAN_PERIOD_US` 1000, detection latency upper bound 2 ms, reporting latency upper bound 200 ms, $L_{post}$ 50 µs, $L_{del\_max}$ 100 µs, $\delta_{ovr}$ 1 ms (HZ=1000), `tol` 50 µs, `tol_mit` 0, SHM slot count 32 (D-25; was 64), object size limit 256 KiB, DeadlineMonitor priority 97 (Replenisher 98), back-off 10 ms. Of these, `TIMPANI_EVT_QDEPTH` (8), `TIMPANI_EVT_PAYLOAD_MAX` (64 B) and the slot count (32) are the approved P1 build values (D-25); they can still change after measurement.
+- **Resolved (2026-12-14)**: The public API (`timpani_evt_*`, D-25), the SHM layout (own object `/timpani_evt`, D-25) and the protobuf scope (D-29, approved 2026-12-07) are decided. The queue constants are built as in D-19. The protobuf changes of P1 are merged in PR #87.
+- **Open**: The protobuf changes beyond the P1 minimum, that is, the dedicated MIT input field (D-29).
 - **PoC**: The cost and jitter of the 1 kHz DeadlineMonitor scan (TT load and selected CPU conditions), and the need for event-based wake-up (F-10, F-6).
 - **Interpretation check 1**: The definition of the completion time $t_{end}$ and the race rule with monitoring (D-20 rule 6). Confirm whether readers interpret "determination based on the actual completion time" in this way.
 - **Interpretation check 2**: Entries closed by TIMPANI before the deadline (CANCELLED, ABANDONED) are not misses (D-20 rule 7). This is an interpretation that extends the sentence "explicit discard or cancellation before the deadline" in P1-008 §2 to closing by TIMPANI.
@@ -743,7 +855,9 @@ A timer expiry and the actual execution of detection are different. Because of s
 | 1-g L1→L2 data pipeline | Radar L1→Event→FCW L2 can be verified as a P1 connection example. The existing L1/L2 classification is retained | End-to-end deadline, observation, and inter-node guarantees for the whole pipeline are a DDR-009 topic and outside the 008 P1 guarantee. There is no DDR-009 canonical document in the current checkout | HLD-008 §8, future DDR-009 |
 | 2 vsomeip policy and CPU move failure | Collect evidence on PID/TID, cgroup, effective cpuset, policy, online CPUs, and container configuration. Environment verification is P1 | Unconditional promotion to FIFO and bypassing constraints with root are prohibited. Responsibility of the system deployment configuration | D-24, DDR-003 §2 |
 
-**Additional verification scenarios (not run):** P1 verifies replenishment after CBS-only idle (AC-008-17), the basic Event/Job lifecycle and arrival-based deadline monitoring, explicit failure of incorrect cpuset placement (AC-008-19), and the L1→L2 connection example. Control thread jitter is measured as a premise of the execution environment. P2 verifies the next TT and CBS protection, affected-task records, and cause classification when TT exceeds its boundary. Performing the L1→L2 example does not mean that the end-to-end deadline guarantee has been verified.
+**Phase determination after implementation (2026-12-14):** The P1 scope is set by D-26 and the state of each requirement is in STATUS-008. Of the additional verification scenarios below, the target runs T-1 to T-5 (listed in STATUS-008) showed: an event-driven task alone (no TT) placed and run on the CPU of its table (T-4); the basic Event lifecycle, deadline misses and MIT bursts counted and reported (T-1); wrong L2 inputs rejected with the reason and late binding (T-3); and the FCW sample (L1 to L2) with an overrun reported as BUDGET_EXCEED (T-5). Not shown on a target: the per-workload DMISS gate refusing a second report, the NO_CPU and NON_HARMONIC rejects, and any quantitative bound. The explicit failure of an incorrect cpuset placement (AC-008-19) is not built, because the allowed-set check is missing.
+
+**Additional verification scenarios (as planned on 2026-11-26):** P1 verifies replenishment after CBS-only idle (AC-008-17), the basic Event/Job lifecycle and arrival-based deadline monitoring, explicit failure of incorrect cpuset placement (AC-008-19), and the L1→L2 connection example. Control thread jitter is measured as a premise of the execution environment. P2 verifies the next TT and CBS protection, affected-task records, and cause classification when TT exceeds its boundary. Performing the L1→L2 example does not mean that the end-to-end deadline guarantee has been verified.
 
 **Document alignment (v3.2):** The P1 requirements and acceptance criteria of D-22 and D-24 were added to the subordinate chain (REQ-008 v5.1: CBS-007, CBS-008, A-09, AC-008-17 to 19, OI-23 to 25. SRS-008 v4.1: FR-O-022, FR-N-032, FR-N-033, FR-B-025. HLD-008 v5.2, LLD-008 v5.1). D-23 is P2, so it has no new ID. The API, proto, SHM, and the interpretation of the D-20 completion race were not changed. The added requirements are also design proposals and are before implementation and verification.
 
@@ -777,10 +891,17 @@ A timer expiry and the actual execution of detection are different. Because of s
 | D-22 | CBS-007, RTU-001 (AC-008-17, AC-008-18), §10-16, OI-25 | FR-O-015, FR-O-022, FR-N-032, FR-B-025 |
 | D-23 | No new ID (P2). The flag wording of UC-06 step 3 and PRT-007 is corrected (the flag is not a cause determination). Added to the P2 scope of REQ-008 §0.1 | P2 cause-analysis and recovery acceptance criteria are defined in DDR-012 and the P2 revision |
 | D-24 | MOD-006, MOD-011, IF-005, CBS-008, A-09, A-10, TIM-011 (AC-008-19) | FR-N-033 |
+| D-25 | IF-005, IF-007 | FR-L-001, FR-L-005, IF-L-001~003 |
+| D-26 | REQ-008 §0.1 | SRS-008 §1.5, §1.6 |
+| D-27 | PRT-002, AC-008-04 | FR-N-012 |
+| D-28 | NFR-002 (application rule, HLD-008 §8) | NFR-002 (RT critical path) |
+| D-29 | IF-001 | FR-O-001, IF-PO-001, IF-ON-002, IF-ON-004, IF-PO-005 |
 
 ---
 
 ## 5. Affected Components
+
+State (2026-12-14): the rows for `libttsched`, the MIT field and `job_trace` are stale; the names and the state of each component are in D-25, D-29 and section 2.0.
 
 | Component | Change summary (details: LLD-008) |
 |:--|:--|
@@ -805,6 +926,8 @@ A timer expiry and the actual execution of detection are different. Because of s
 ---
 
 ## 6. Alignment with Existing DDRs
+
+State (2026-12-14): the DDR-001 and DDR-003 rows describe the MIT field; in P1 the MIT is the task `period` (D-29). The DDR-005 row still uses the `ttsched_evt_*` names (D-25). The other rows of DDR-005 and DDR-007 were not re-checked.
 
 | DDR | Impact |
 |:--|:--|
@@ -831,3 +954,4 @@ A timer expiry and the actual execution of detection are different. Because of s
 | v3.2 | 2026-11-16 | Review reflection (correction of the D-22 hyperperiod description and alignment with FR-O-015, a note on where the §3.5 agreement record is kept, traceability IDs of the subordinate chain, list rendering of D-20 rule 6). Change in design decision content: the D-22 hyperperiod description (CBS execution rule, based on the table field) and the addition of the requirement item in D-24 |
 | v3.3 | 2026-11-18 | Reflected the 2026-11-17 commit (3e307da): unified approval terms to admission and admission formula. Changed the budget-only L2 class to the responsibility split of CBS budget management and Event/Job management, and did not add additional flags (D-21). Within the worker's wait, the Job start is confirmed, and there is no separate public acquire API. Added the P1 policy boundary and the review of worker-only isolation, and compared the timer alternative in F-10 and OI-22. This decision was made by the Project Leader (author). The $L_{post}$ bound (TIM-011) is kept as a requirement that TIMPANI respects in the reference poster configuration, and the deployment's satisfaction of that configuration is added as assumption A-10 (Project Leader (author) decision). The starting point of $L_{post}$ was unified to $t_{arr}$. List rendering and the posting terminology were corrected. The formal documents are REQ-008 v5.2, SRS-008 v4.2, DDR-008 v3.3, HLD-008 v5.3, and LLD-008 v5.2 |
 | v3.4 | 2026-11-26 | Term clean-up (Project Leader (author) decision): the side that calls post is the poster, and the side that creates the input to be posted to an Event source is the producer. "Posting party", and "producer" where it meant the thread that calls post, were changed to "poster" (reference producer configuration → reference poster configuration). In D-03, the subject of the sentence about where the poster runs was corrected to the poster. Final review corrections: $\delta_{ovr}$ was added to the consumption bounds of D-04 (P-b) and (P-c). The worker Job log record of D-16 was corrected to `miss_src`, and D-16 now states that the `flags` and `missed` of the output record are computed by FaultMonitor. D-18 also states that `flags` is computed by FaultMonitor. The LATE_COMPLETION row of the D-10 flag table now notes that it is left as `miss_src` in the Job log. The place where the A-number references are defined was added to §3.4 as an open issue. Other decision content and numbers are unchanged. The terms in the earlier history rows were also changed to the new terms. The formal documents are REQ-008 v5.3, SRS-008 v4.3, DDR-008 v3.4, HLD-008 v5.4, and LLD-008 v5.3 |
+| v3.5 | 2026-12-14 | P1 implementation: added the state of D-01 to D-24 (section 2.0) and a state line under each decision that a new decision changes (decision bodies unchanged). New decisions D-25 (separate library `libtimpani_evt` with its own object), D-26 (P1 scope), D-27 (DMISS report unit), D-28 (no network or write work in a real-time job), D-29 (protobuf scope and MIT input). Updated the summary, the status, the phase determination (section 3.5), the open items resolved by D-25 and D-29 (section 3.4), and the mapping table. The formal documents are REQ-008 v5.4, SRS-008 v4.4, DDR-008 v3.5, HLD-008 v5.6, and LLD-008 v5.4 |
