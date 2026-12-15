@@ -86,6 +86,8 @@ static __thread void (*g_test_source_after_cas_hook)(void*);
 static __thread void* g_test_source_after_cas_context;
 static __thread void (*g_test_fanout_before_publish_hook)(void*);
 static __thread void* g_test_fanout_before_publish_context;
+static __thread void (*g_test_fanout_before_mutation_hook)(void*);
+static __thread void* g_test_fanout_before_mutation_context;
 #endif
 static int g_version_skew_reported;
 
@@ -131,6 +133,13 @@ void ttsched_test_set_fanout_before_publish_hook(void (*hook)(void*),
 {
     g_test_fanout_before_publish_hook = hook;
     g_test_fanout_before_publish_context = context;
+}
+
+void ttsched_test_set_fanout_before_mutation_hook(void (*hook)(void*),
+                                                  void* context)
+{
+    g_test_fanout_before_mutation_hook = hook;
+    g_test_fanout_before_mutation_context = context;
 }
 #endif
 
@@ -407,7 +416,6 @@ static int data_pending_tt_source(const struct ttsched_snapshot* snap,
                                   uint64_t* deadline_ns);
 static int data_wait_pair_current(void);
 static int data_slot_is_pipeline_candidate(int idx);
-static int data_ordinary_overlay_valid(void);
 
 static int data_reclassify_mapped(const struct ttsched_snapshot* snap)
 {
@@ -589,9 +597,9 @@ static int ttsched_wait_next_period_internal(void)
         if (wake == TTSCHED_WAKE_JOB) {
             uint64_t deadline = 0;
             enum ttsched_release_status status;
-            if (g_data_role == DATA_ROLE_ORDINARY_TT &&
-                !data_ordinary_overlay_valid())
-                return -1;
+            /* A latched ordinary role was proven outside the pipeline by
+             * a fully valid 009 table. The independent 009 object may be
+             * retired or corrupted later without touching this 011 job. */
             if (g_data_role != DATA_ROLE_ORDINARY_TT) {
                 const int pending = data_pending_tt_source(&snap, &deadline);
                 if (pending > 0) {
@@ -1024,25 +1032,6 @@ static int data_wait_pair_current(void)
     return 0;
 }
 
-static int data_ordinary_overlay_valid(void)
-{
-    const volatile struct timpani_data_header* header;
-
-    if (!g_data_shm) return 1;
-    header = &g_data_shm->header;
-    if (timpani_data_ld32(&header->magic) != TIMPANI_DATA_MAGIC) {
-        data_fail(ENOTSUP);
-        return 0;
-    }
-    if (__atomic_load_n(&header->abi_version, __ATOMIC_ACQUIRE) !=
-            TIMPANI_DATA_ABI_VERSION ||
-        timpani_data_ld32(&header->abi_size) != sizeof(*g_data_shm)) {
-        data_fail(ENOTSUP);
-        return 0;
-    }
-    return 1;
-}
-
 static int data_slot_is_pipeline_candidate(int idx)
 {
     const volatile struct timpani_data_header* header;
@@ -1074,11 +1063,6 @@ static int data_pending_tt_source(const struct ttsched_snapshot* tt_snap,
 
     if (timpani_event_probe_active(&g_event_probe)) return data_fail(EEXIST);
     if (g_data_init_errno == EEXIST) return data_fail(EEXIST);
-    if (g_data_role == DATA_ROLE_ORDINARY_TT &&
-        !data_ordinary_overlay_valid()) {
-        data_fail(ENOTSUP);
-        return -1;
-    }
     if (g_data_role == DATA_ROLE_UNKNOWN) {
         const int pair_result =
             data_read_stable_pair(&pair_snap, &data_slot, &data_gen, &inst);
@@ -1386,17 +1370,30 @@ int ttsched_signal_ready(uint32_t job_token)
     }
     for (e = 0; e < edge_count; ++e) {
         const struct timpani_data_out_edge edge = own->out_edges[e];
-        if (edge_converged[e]) continue;
-        volatile struct timpani_data_slot* dest =
-            &g_data_shm->pipeline[edge.dst_slot_idx];
+        volatile struct timpani_data_slot* dest;
         const uint32_t bit = 1U << edge.bit_idx;
-        uint64_t state = timpani_data_ld64(&dest->ready_state);
+        uint64_t state;
+        int sequence_converged = 0;
+
+        if (edge_converged[e]) continue;
+        dest = &g_data_shm->pipeline[edge.dst_slot_idx];
+#ifdef TIMPANI_TEST_HOOKS
+        if (g_test_fanout_before_mutation_hook)
+            g_test_fanout_before_mutation_hook(
+                g_test_fanout_before_mutation_context);
+#endif
+        state = timpani_data_ld64(&dest->ready_state);
 
         for (;;) {
             uint64_t updated;
             uint32_t seq = timpani_data_ready_sequence(state);
 
             if (seq == (uint32_t)(job_token + 1U)) {
+                /* A concurrent identical fan-out completed this token.
+                 * Bits observed with sequence job_token+1 belong to the
+                 * next cycle's caller: converged state is never a base
+                 * for completing ALL. */
+                sequence_converged = 1;
                 state = timpani_data_ld64(&dest->ready_state);
                 if (dest->execution_model == TIMPANI_DATA_EXEC_CBS) {
                     wakes[wake_count].slot = edge.dst_slot_idx;
@@ -1417,7 +1414,8 @@ int ttsched_signal_ready(uint32_t job_token)
             }
         }
 
-        if (((uint32_t)state & dest->required_mask) == dest->required_mask) {
+        if (!sequence_converged &&
+            ((uint32_t)state & dest->required_mask) == dest->required_mask) {
             const uint64_t next = ((uint64_t)(job_token + 1U)
                                    << TIMPANI_DATA_READY_SEQUENCE_SHIFT) |
                                   TIMPANI_DATA_SLOT_ACTIVATED;

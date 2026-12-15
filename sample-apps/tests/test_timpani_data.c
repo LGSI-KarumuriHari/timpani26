@@ -67,6 +67,8 @@ void ttsched_test_set_wait_snapshot_hook(void (*hook)(void*), void* context);
 void ttsched_test_set_source_after_cas_hook(void (*hook)(void*), void* context);
 void ttsched_test_set_fanout_before_publish_hook(void (*hook)(void*),
                                                  void* context);
+void ttsched_test_set_fanout_before_mutation_hook(void (*hook)(void*),
+                                                  void* context);
 #endif
 
 static struct timpani_ttsched_shm* g_tt_shm;
@@ -232,8 +234,10 @@ static void* signal_source_thread(void* argument)
     ttsched_init();
     atomic_store(&ctx->initialized, 1);
 #ifdef TIMPANI_TEST_HOOKS
-    if (ctx->use_hook)
+    if (ctx->use_hook == 1)
         ttsched_test_set_fanout_before_publish_hook(pause_fanout_winner, ctx);
+    else if (ctx->use_hook == 2)
+        ttsched_test_set_fanout_before_mutation_hook(pause_fanout_winner, ctx);
 #endif
     CHECK(wait_for_atomic(&ctx->start) == 0);
     ctx->result = ttsched_signal_ready(0);
@@ -471,7 +475,9 @@ static void test_invalid_arguments_and_mask(void)
     g_data_shm->pipeline[1].required_mask &= ~0x10000U;
 }
 
-static void test_ordinary_revalidates_overlay(void)
+/* Issue #76 isolation: a latched ordinary TT task keeps running on 011
+ * even when the independent 009 object is retired underneath it. */
+static void test_ordinary_survives_retired_overlay(void)
 {
     struct tt_context ctx = {.result = -999};
     pthread_t thread;
@@ -485,13 +491,10 @@ static void test_ordinary_revalidates_overlay(void)
     CHECK(syscall(SYS_futex, (uint32_t*)&g_tt_shm->tasks[3].counter, FUTEX_WAKE,
                   1, NULL, NULL, 0) >= 0);
     CHECK(join_thread_bounded(thread) == 0);
-    if (ctx.result != -1)
-        fprintf(stderr, "ordinary overlay result=%d errno=%d\n", ctx.result,
-                ctx.error_number);
-    CHECK(ctx.result == -1);
-    if (ctx.error_number != ENOTSUP)
-        fprintf(stderr, "ordinary overlay errno=%d\n", ctx.error_number);
-    CHECK(ctx.error_number == ENOTSUP);
+    if (ctx.result != 0)
+        fprintf(stderr, "ordinary retired-overlay result=%d errno=%d\n",
+                ctx.result, ctx.error_number);
+    CHECK(ctx.result == 0);
     __atomic_store_n(&g_data_shm->header.magic, saved_magic, __ATOMIC_RELEASE);
 }
 
@@ -671,6 +674,134 @@ static void test_missing_data_probe_retry(void)
     shm_unlink(TIMPANI_DATA_NAME);
 }
 
+/* Replace the Event object under a distinct instance id so the library
+ * re-attaches instead of keeping an equal-instance retired mapping. */
+static void reset_evt_object(uint32_t instance)
+{
+    if (g_evt_shm && g_evt_shm != MAP_FAILED)
+        munmap(g_evt_shm, sizeof(*g_evt_shm));
+    if (g_evt_fd >= 0) close(g_evt_fd);
+    CHECK(shm_unlink(TIMPANI_EVT_SHM_PATH) == 0 || errno == ENOENT);
+    g_evt_fd =
+        shm_open(TIMPANI_EVT_SHM_PATH, O_CREAT | O_EXCL | O_RDWR, 0660);
+    CHECK(g_evt_fd >= 0);
+    CHECK(ftruncate(g_evt_fd, sizeof(struct timpani_evt_shm)) == 0);
+    g_evt_shm = mmap(NULL, sizeof(*g_evt_shm), PROT_READ | PROT_WRITE,
+                     MAP_SHARED, g_evt_fd, 0);
+    CHECK(g_evt_shm != MAP_FAILED);
+    CHECK(timpani_evt_shm_format(g_evt_shm, instance) == 0);
+}
+
+static atomic_int g_idle_started;
+static atomic_int g_idle_finished;
+static int g_idle_wait_rc;
+static int g_idle_done_rc;
+
+static void* idle_wait_thread(void* argument)
+{
+    struct timpani_evt_event event;
+
+    (void)argument;
+    CHECK(prctl(PR_SET_NAME, "idletask", 0, 0, 0) == 0);
+    timpani_evt_init();
+    atomic_store(&g_idle_started, 1);
+    g_idle_wait_rc = timpani_evt_wait(&event);
+    if (g_idle_wait_rc == 0)
+        g_idle_done_rc = timpani_evt_done(TIMPANI_EVT_COMPLETED);
+    atomic_store(&g_idle_finished, 1);
+    return NULL;
+}
+
+/* An idle wait is not source inactivity: passing the recheck timeout
+ * while the source stays active must keep blocking, not return
+ * E_INACTIVE into the caller's back-off and re-attach path. */
+static void test_idle_wait_is_not_inactive(void)
+{
+    pthread_t thread;
+    timpani_evt_t handle;
+    struct timpani_evt_id id;
+    uint64_t payload = 0x5eed;
+
+    reset_evt_object(11);
+    CHECK(timpani_evt_shm_pin(g_evt_shm, 2, "idletask") == 0);
+    CHECK(timpani_evt_shm_activate(g_evt_shm, 2, 1000, 0, 1, 1) == 0);
+    CHECK(pthread_create(&thread, NULL, idle_wait_thread, NULL) == 0);
+    CHECK(wait_for_atomic(&g_idle_started) == 0);
+    /* Longer than two recheck periods (100 ms each): the old behaviour
+     * surfaced the timeout as E_INACTIVE and ended the wait. */
+    usleep(300000);
+    CHECK(atomic_load(&g_idle_finished) == 0);
+    handle = timpani_evt_open("idletask");
+    CHECK((int)handle >= 0);
+    CHECK(timpani_evt_post(handle, 0, &payload, sizeof payload, &id) == 0);
+    CHECK(join_thread_bounded(thread) == 0);
+    CHECK(g_idle_wait_rc == 0);
+    CHECK(g_idle_done_rc == 0);
+}
+
+/* The explicit non-RT init is the refresh boundary: after the 009
+ * object is replaced underneath the process, the probe must re-attach
+ * and see the new pipeline membership instead of the retired mapping. */
+static void test_replaced_data_object_rebinds_probe(void)
+{
+    struct timpani_data_shm* fresh;
+    struct timpani_evt_event event;
+    struct timpani_evt_id id;
+    struct ttsched_snapshot snap;
+    timpani_evt_t handle;
+    uint64_t payload = 7;
+    int fresh_fd;
+
+    CHECK(prctl(PR_SET_NAME, "ordinary", 0, 0, 0) == 0);
+    g_data_shm->header.n_pipeline_tasks = 3;
+    CHECK(ttsched_shm_read(g_tt_shm, "ordinary", &snap) && snap.valid);
+    reset_evt_object(12);
+    CHECK(timpani_evt_shm_pin(g_evt_shm, 3, "ordinary") == 0);
+    CHECK(timpani_evt_shm_activate(g_evt_shm, 3, 1000, 0, 1, 1) == 0);
+
+    fresh_fd = shm_open(TIMPANI_DATA_NAME, O_CREAT | O_EXCL | O_RDWR, 0660);
+    CHECK(fresh_fd >= 0);
+    CHECK(ftruncate(fresh_fd, sizeof(struct timpani_data_shm)) == 0);
+    fresh = mmap(NULL, sizeof(*fresh), PROT_READ | PROT_WRITE, MAP_SHARED,
+                 fresh_fd, 0);
+    CHECK(fresh != MAP_FAILED);
+    memcpy(fresh, g_data_shm, sizeof(*fresh));
+    fresh->header.n_pipeline_tasks = 3; /* outside: no binding */
+    CHECK(fresh->header.magic == TIMPANI_DATA_MAGIC);
+    CHECK(fresh->header.schedule_generation == snap.generation);
+
+    timpani_evt_init(); /* probe attaches to this object */
+    handle = timpani_evt_open("ordinary");
+    CHECK((int)handle >= 0);
+    CHECK(timpani_evt_post(handle, 0, &payload, sizeof payload, &id) == 0);
+    CHECK(timpani_evt_wait(&event) == 0);
+    CHECK(timpani_evt_done(TIMPANI_EVT_COMPLETED) == 0);
+
+    /* Daemon restart: the replacement object moves this task into the
+     * pipeline. The next explicit init must observe the new binding. */
+    CHECK(shm_unlink(TIMPANI_DATA_NAME) == 0);
+    munmap(fresh, sizeof(*fresh));
+    close(fresh_fd);
+    fresh_fd = shm_open(TIMPANI_DATA_NAME, O_CREAT | O_EXCL | O_RDWR, 0660);
+    CHECK(fresh_fd >= 0);
+    CHECK(ftruncate(fresh_fd, sizeof(struct timpani_data_shm)) == 0);
+    fresh = mmap(NULL, sizeof(*fresh), PROT_READ | PROT_WRITE, MAP_SHARED,
+                 fresh_fd, 0);
+    CHECK(fresh != MAP_FAILED);
+    memcpy(fresh, g_data_shm, sizeof(*fresh));
+    fresh->header.n_pipeline_tasks = 4; /* inside: Data binding */
+    fresh->header.instance_id += 1;
+    CHECK(fresh->header.schedule_generation == snap.generation);
+
+    timpani_evt_init();
+    CHECK(timpani_evt_post(handle, 0, &payload, sizeof payload, &id) == 0);
+    CHECK(timpani_evt_wait(&event) == TIMPANI_EVT_E_STATE);
+
+    munmap(fresh, sizeof(*fresh));
+    close(fresh_fd);
+    CHECK(shm_unlink(TIMPANI_DATA_NAME) == 0);
+}
+
 static void test_protocol_exclusion(void)
 {
     struct timpani_evt_event event;
@@ -838,6 +969,74 @@ static void test_concurrent_fanout_preserves_dispatch(void)
     CHECK(timpani_data_ld32(&g_data_shm->pipeline[1].dispatch_counter) == 1U);
 }
 
+/* A duplicate fan-out that converges on sequence job_token+1 must not
+ * complete ALL from, and must not overwrite, the next cycle's ready
+ * bits observed mid-mutation. */
+static void test_fanout_convergence_next_cycle(void)
+{
+    struct signal_context staller = {.result = -999, .use_hook = 2};
+    const uint64_t next_cycle_ready =
+        ((uint64_t)1 << TIMPANI_DATA_READY_SEQUENCE_SHIFT) |
+        TIMPANI_DATA_SLOT_ACTIVATED | 1U;
+    pthread_t staller_thread;
+    uint32_t token;
+
+    g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
+    CHECK(prctl(PR_SET_NAME, "source", 0, 0, 0) == 0);
+    ttsched_init();
+    g_data_shm->pipeline[1].ready_state = 0ULL;
+    g_data_shm->pipeline[1].dispatch_counter = 0U;
+    CHECK(pthread_create(&staller_thread, NULL, signal_source_thread,
+                         &staller) == 0);
+    CHECK(wait_for_atomic(&staller.initialized) == 0);
+    CHECK(ttsched_release_source("source", 0) == 0);
+    CHECK(ttsched_current_job_token(&token) == 0);
+    atomic_store(&staller.start, 1);
+    CHECK(wait_for_atomic(&staller.winner_paused) == 0);
+    /* Another identical call completes token 0 and publishes dispatch. */
+    CHECK(ttsched_signal_ready(0) == 0);
+    CHECK(timpani_data_ld32(&g_data_shm->pipeline[1].dispatch_counter) == 1U);
+    /* The next cycle signals the destination while the stalled caller
+     * has observed (and must not use) sequence job_token+1. */
+    timpani_data_st64(&g_data_shm->pipeline[1].ready_state,
+                      next_cycle_ready);
+    atomic_store(&staller.allow_winner, 1);
+    CHECK(join_thread_bounded(staller_thread) == 0);
+    CHECK(staller.result == 0);
+    CHECK(timpani_data_ld64(&g_data_shm->pipeline[1].ready_state) ==
+          next_cycle_ready);
+    CHECK(timpani_data_ld32(&g_data_shm->pipeline[1].dispatch_counter) == 1U);
+}
+
+/* With a quiescent pipeline the duplicate call is the only writer, so
+ * its idempotent convergence must leave the destination state and every
+ * dispatch counter unchanged (zero-mutation contract). */
+static void test_duplicate_signal_zero_mutation(void)
+{
+    uint64_t ready_before;
+    uint32_t token;
+    int rc;
+
+    g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
+    CHECK(prctl(PR_SET_NAME, "source", 0, 0, 0) == 0);
+    ttsched_init();
+    g_data_shm->pipeline[1].ready_state = 0ULL;
+    g_data_shm->pipeline[1].dispatch_counter = 0U;
+    CHECK(ttsched_release_source("source", 0) == 0);
+    CHECK(ttsched_current_job_token(&token) == 0);
+    CHECK(ttsched_signal_ready(token) == 0);
+    CHECK(timpani_data_ld32(&g_data_shm->pipeline[1].dispatch_counter) == 1U);
+    ready_before = timpani_data_ld64(&g_data_shm->pipeline[1].ready_state);
+    rc = ttsched_signal_ready(token);
+    CHECK(rc == 0 || errno == EALREADY || errno == ESTALE);
+    CHECK(timpani_data_ld64(&g_data_shm->pipeline[1].ready_state) ==
+          ready_before);
+    CHECK(timpani_data_ld32(&g_data_shm->pipeline[1].dispatch_counter) == 1U);
+    CHECK(timpani_data_source_state(
+              timpani_data_ld64(&g_data_shm->pipeline[0].ready_state)) ==
+          TIMPANI_DATA_SOURCE_STATE_FREE);
+}
+
 static void test_source_authorization(void)
 {
     struct consumer_context authorized = {.result = -999};
@@ -877,9 +1076,11 @@ int main(void)
     test_release_authorization_commit_and_liveness();
     test_read_only_lazy_release();
     test_concurrent_fanout_preserves_dispatch();
+    test_fanout_convergence_next_cycle();
+    test_duplicate_signal_zero_mutation();
     test_source_authorization();
     test_stale_pair();
-    test_ordinary_revalidates_overlay();
+    test_ordinary_survives_retired_overlay();
     test_initial_publication_is_retryable();
     test_tt_wait_retries_behind_release();
     test_wait_rechecks_pair();
@@ -889,6 +1090,8 @@ int main(void)
     test_protocol_exclusion();
     test_role_reclassification();
     test_missing_data_probe_retry();
+    test_idle_wait_is_not_inactive();
+    test_replaced_data_object_rebinds_probe();
     destroy_objects();
     puts("sample-apps 009 protocol tests passed");
     return 0;

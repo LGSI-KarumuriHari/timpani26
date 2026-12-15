@@ -3,10 +3,12 @@
 
 #pragma once
 
+#ifdef __linux__
 #include <linux/futex.h>
+#include <sys/syscall.h>
+#endif
 #include <stdint.h>
 #include <string.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "timpani_data_shm.h"
@@ -98,9 +100,17 @@ static inline void timpani_data_commit_exit(struct timpani_data_shm* shm)
     }
 }
 
+/* Wakes waiters on a shared counter word. Linux uses the shared futex.
+ * Other platforms build host tests only, where the waiter polls, so
+ * there is nothing to wake (the pattern of libtimpani_evt's futex code). */
 static inline void timpani_data_wake(uint32_t* word, int count)
 {
+#ifdef __linux__
     const int rc =
         (int)syscall(SYS_futex, word, FUTEX_WAKE, count, NULL, NULL, 0);
     (void)rc;
+#else
+    (void)word;
+    (void)count;
+#endif
 }
