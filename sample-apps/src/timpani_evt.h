@@ -86,6 +86,7 @@ extern "C" {
  * nothing is mapped and later calls return TIMPANI_EVT_E_INACTIVE.
  */
 void timpani_evt_init(void);
+void timpani_evt_refresh_protocol_probe(void);
 
 /*
  * Non-RT. Resolves the handle for @task_id (1..15 bytes) in the per-process

@@ -66,6 +66,10 @@ extern "C" {
  */
 void ttsched_init(void);
 
+/* Non-RT startup preparation: retry only opposite-protocol probe mappings.
+ * Never call from a release, claim, signal, or wait hot path. */
+void ttsched_refresh_protocol_probes(void);
+
 /**
  * ttsched_wait_next_period() - Block until TimerMaster fires this task's slot.
  *

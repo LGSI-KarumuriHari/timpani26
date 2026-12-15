@@ -19,6 +19,8 @@
 #include <unistd.h>
 
 #include "libttsched.h"
+#include "timpani_data_shm_proto.h"
+#include "ttsched_shm.h"
 
 #define APP_NAME "datatask"
 #define NS_PER_US 1000ULL
@@ -116,6 +118,11 @@ static struct options g_options = {
 
 static struct payload_object* g_payload;
 static int g_payload_fd = -1;
+static volatile struct timpani_data_shm* g_observed_data;
+static volatile struct timpani_ttsched_shm* g_observed_tt;
+static int g_observed_data_fd = -1;
+static int g_observed_tt_fd = -1;
+static int g_observed_slot = -1;
 
 static uint64_t clock_ns(clockid_t id)
 {
@@ -400,6 +407,57 @@ static int parse_options(int argc, char** argv)
     return optind == argc ? 0 : -1;
 }
 
+static int init_dispatch_observer(void)
+{
+    struct stat data_status;
+    struct stat tt_status;
+    struct ttsched_snapshot snap;
+    void* data_addr;
+    void* tt_addr;
+
+    g_observed_tt_fd = shm_open(TIMPANI_TTSCHED_SHM_NAME, O_RDONLY, 0);
+    if (g_observed_tt_fd < 0) return -1;
+    if (fstat(g_observed_tt_fd, &tt_status) != 0 ||
+        tt_status.st_size < (off_t)sizeof(struct timpani_ttsched_shm))
+        return -1;
+    tt_addr = mmap(NULL, sizeof(struct timpani_ttsched_shm), PROT_READ,
+                   MAP_SHARED, g_observed_tt_fd, 0);
+    if (tt_addr == MAP_FAILED) return -1;
+    g_observed_tt = tt_addr;
+    if (!ttsched_shm_read(g_observed_tt, g_options.name, &snap) ||
+        !snap.valid || snap.idx < 0)
+        return -1;
+    g_observed_slot = snap.idx;
+
+    g_observed_data_fd = shm_open(TIMPANI_DATA_NAME, O_RDONLY, 0);
+    if (g_observed_data_fd < 0) return -1;
+    if (fstat(g_observed_data_fd, &data_status) != 0 ||
+        data_status.st_size != (off_t)sizeof(struct timpani_data_shm))
+        return -1;
+    data_addr = mmap(NULL, sizeof(struct timpani_data_shm), PROT_READ,
+                     MAP_SHARED, g_observed_data_fd, 0);
+    if (data_addr == MAP_FAILED) return -1;
+    g_observed_data = data_addr;
+    return 0;
+}
+
+static uint64_t outgoing_dispatch_sum(void)
+{
+    const volatile struct timpani_data_slot* own;
+    uint64_t sum = 0;
+
+    if (!g_observed_data || g_observed_slot < 0) return UINT64_MAX;
+    own = &g_observed_data->pipeline[g_observed_slot];
+    for (uint16_t i = 0;
+         i < own->num_out_edges && i < TIMPANI_DATA_MAX_OUT_EDGES; ++i) {
+        const uint32_t slot = own->out_edges[i].dst_slot_idx;
+        if (slot >= TIMPANI_DATA_MAX_TASKS) return UINT64_MAX;
+        sum += timpani_data_ld32(
+            &g_observed_data->pipeline[slot].dispatch_counter);
+    }
+    return sum;
+}
+
 static uint64_t payload_checksum(uint32_t token, uint64_t producer_id,
                                  uint64_t value)
 {
@@ -670,7 +728,17 @@ static int process_job(struct stats* stats, uint32_t token)
         if (ttsched_signal_ready(token) != 0) return -1;
         ++stats->signaled;
         if (g_options.fault == FAULT_DUPLICATE) {
-            if (ttsched_signal_ready(token) == 0) return -1;
+            const uint64_t before = outgoing_dispatch_sum();
+            int duplicate_rc = ttsched_signal_ready(token);
+            const int duplicate_errno = errno;
+            const uint64_t after = outgoing_dispatch_sum();
+            if (before == UINT64_MAX || after == UINT64_MAX ||
+                before != after ||
+                (duplicate_rc != 0 && duplicate_errno != EALREADY &&
+                 duplicate_errno != ESTALE)) {
+                ++stats->payload_errors;
+                return -1;
+            }
             ++stats->duplicate_errors;
         }
     } else if (g_options.fault == FAULT_DUPLICATE) {
@@ -820,6 +888,7 @@ static int startup_ready(void)
         uint64_t published_deadline = 0;
         int error;
 
+        ttsched_refresh_protocol_probes();
         if (ttsched_data_metadata(&actual_class, &published_deadline) == 0) {
             if (actual_class != (uint16_t)g_options.expected_class) {
                 errno = EINVAL;
@@ -874,6 +943,7 @@ int main(int argc, char** argv)
     }
     if (pthread_setname_np(pthread_self(), g_options.name) != 0) return 2;
     if (startup_ready() != 0) return 2;
+    if (init_dispatch_observer() != 0) return 2;
     started_ns = clock_ns(CLOCK_MONOTONIC);
     rc = g_options.role == ROLE_SOURCE ? run_source(&stats, started_ns)
                                        : run_consumer(&stats, started_ns);
@@ -881,5 +951,11 @@ int main(int argc, char** argv)
     if (g_payload && g_payload != MAP_FAILED)
         munmap(g_payload, sizeof(struct payload_object));
     if (g_payload_fd >= 0) close(g_payload_fd);
+    if (g_observed_data && g_observed_data != MAP_FAILED)
+        munmap((void*)g_observed_data, sizeof(struct timpani_data_shm));
+    if (g_observed_tt && g_observed_tt != MAP_FAILED)
+        munmap((void*)g_observed_tt, sizeof(struct timpani_ttsched_shm));
+    if (g_observed_data_fd >= 0) close(g_observed_data_fd);
+    if (g_observed_tt_fd >= 0) close(g_observed_tt_fd);
     return rc == 0 ? 0 : 1;
 }

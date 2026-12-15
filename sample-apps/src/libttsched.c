@@ -386,6 +386,12 @@ static void map_tt_shm(void)
     if (addr != MAP_FAILED) g_shm = (volatile struct timpani_ttsched_shm*)addr;
 }
 
+void ttsched_refresh_protocol_probes(void)
+{
+    if (!g_event_probe.shm)
+        (void)timpani_event_probe_attach(&g_event_probe, g_name);
+}
+
 void ttsched_init(void)
 {
     unmap_shm();
@@ -401,6 +407,7 @@ static int data_pending_tt_source(const struct ttsched_snapshot* snap,
                                   uint64_t* deadline_ns);
 static int data_wait_pair_current(void);
 static int data_slot_is_pipeline_candidate(int idx);
+static int data_ordinary_overlay_valid(void);
 
 static int data_reclassify_mapped(const struct ttsched_snapshot* snap)
 {
@@ -582,6 +589,9 @@ static int ttsched_wait_next_period_internal(void)
         if (wake == TTSCHED_WAKE_JOB) {
             uint64_t deadline = 0;
             enum ttsched_release_status status;
+            if (g_data_role == DATA_ROLE_ORDINARY_TT &&
+                !data_ordinary_overlay_valid())
+                return -1;
             if (g_data_role != DATA_ROLE_ORDINARY_TT) {
                 const int pending = data_pending_tt_source(&snap, &deadline);
                 if (pending > 0) {
@@ -914,8 +924,6 @@ static int data_guard_enter_named(const char* name,
     uint64_t expected_instance;
     uint32_t expected_tt_gen;
 
-    if (!g_event_probe.shm)
-        (void)timpani_event_probe_attach(&g_event_probe, g_name);
     if (timpani_event_probe_has_binding(&g_event_probe, name))
         return data_fail(EEXIST);
     if (data_read_stable_pair_named(name, snap, slot, data_gen, instance,
@@ -1016,18 +1024,38 @@ static int data_wait_pair_current(void)
     return 0;
 }
 
+static int data_ordinary_overlay_valid(void)
+{
+    const volatile struct timpani_data_header* header;
+
+    if (!g_data_shm) return 1;
+    header = &g_data_shm->header;
+    if (timpani_data_ld32(&header->magic) != TIMPANI_DATA_MAGIC) {
+        data_fail(ENOTSUP);
+        return 0;
+    }
+    if (__atomic_load_n(&header->abi_version, __ATOMIC_ACQUIRE) !=
+            TIMPANI_DATA_ABI_VERSION ||
+        timpani_data_ld32(&header->abi_size) != sizeof(*g_data_shm)) {
+        data_fail(ENOTSUP);
+        return 0;
+    }
+    return 1;
+}
+
 static int data_slot_is_pipeline_candidate(int idx)
 {
     const volatile struct timpani_data_header* header;
     uint32_t n_tasks;
 
-    if (!g_data_shm || idx < 0) return 0;
+    if (!g_data_shm) return 0;
+    if (idx < 0) return 0;
     header = &g_data_shm->header;
     if (timpani_data_ld32(&header->magic) != TIMPANI_DATA_MAGIC ||
         __atomic_load_n(&header->abi_version, __ATOMIC_ACQUIRE) !=
             TIMPANI_DATA_ABI_VERSION ||
         timpani_data_ld32(&header->abi_size) != sizeof(*g_data_shm))
-        return 1;
+        return -1;
     n_tasks = __atomic_load_n(&header->n_pipeline_tasks, __ATOMIC_ACQUIRE);
     if (n_tasks > TIMPANI_DATA_MAX_TASKS) return 1;
     return (uint32_t)idx < n_tasks ? 1 : 0;
@@ -1046,11 +1074,19 @@ static int data_pending_tt_source(const struct ttsched_snapshot* tt_snap,
 
     if (timpani_event_probe_active(&g_event_probe)) return data_fail(EEXIST);
     if (g_data_init_errno == EEXIST) return data_fail(EEXIST);
+    if (g_data_role == DATA_ROLE_ORDINARY_TT &&
+        !data_ordinary_overlay_valid()) {
+        data_fail(ENOTSUP);
+        return -1;
+    }
     if (g_data_role == DATA_ROLE_UNKNOWN) {
         const int pair_result =
             data_read_stable_pair(&pair_snap, &data_slot, &data_gen, &inst);
-        if (pair_result != 0)
-            return data_slot_is_pipeline_candidate(tt_snap->idx) ? -1 : 0;
+        if (pair_result != 0) {
+            const int candidate = data_slot_is_pipeline_candidate(tt_snap->idx);
+            if (candidate < 0) return -1;
+            return candidate ? -1 : 0;
+        }
     } else {
         if (g_data_role != DATA_ROLE_PIPELINE_TT_SOURCE) return 0;
         if (!g_data_shm) return 0;
@@ -1103,7 +1139,7 @@ int ttsched_release_source(const char* task_name, uint32_t job_token)
         return data_fail(EINVAL);
     if (timpani_event_probe_has_binding(&g_event_probe, task_name))
         return data_fail(EEXIST);
-    g_data_allow_attach_retry = 1;
+    g_data_allow_attach_retry = 0;
     if (data_guard_enter_named(task_name, &snap, &idx, &data_gen, &inst,
                                &provisional) != 0) {
         g_data_allow_attach_retry = 0;
@@ -1360,6 +1396,15 @@ int ttsched_signal_ready(uint32_t job_token)
             uint64_t updated;
             uint32_t seq = timpani_data_ready_sequence(state);
 
+            if (seq == (uint32_t)(job_token + 1U)) {
+                state = timpani_data_ld64(&dest->ready_state);
+                if (dest->execution_model == TIMPANI_DATA_EXEC_CBS) {
+                    wakes[wake_count].slot = edge.dst_slot_idx;
+                    wakes[wake_count].needed = 1;
+                    ++wake_count;
+                }
+                break;
+            }
             if (seq != job_token) {
                 result = data_fail(ESTALE);
                 goto out;
@@ -1437,12 +1482,19 @@ int ttsched_signal_ready(uint32_t job_token)
             (timpani_data_source_state(source) ==
                  TIMPANI_DATA_SOURCE_STATE_CLAIMED &&
              !timpani_data_cas64(&own->ready_state, &source, freed))) {
+            if (timpani_data_source_state(source) ==
+                    TIMPANI_DATA_SOURCE_STATE_FREE &&
+                timpani_data_ready_sequence(source) == job_token) {
+                result = 0;
+                goto out_done;
+            }
             result = data_fail(ESTALE);
             goto out;
         }
     }
 
     result = 0;
+out_done:
 out:
     data_guard_exit((struct timpani_data_shm*)g_data_shm);
     return result;

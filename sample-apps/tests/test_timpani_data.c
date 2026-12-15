@@ -471,6 +471,30 @@ static void test_invalid_arguments_and_mask(void)
     g_data_shm->pipeline[1].required_mask &= ~0x10000U;
 }
 
+static void test_ordinary_revalidates_overlay(void)
+{
+    struct tt_context ctx = {.result = -999};
+    pthread_t thread;
+    uint32_t saved_magic;
+
+    saved_magic = timpani_data_ld32(&g_data_shm->header.magic);
+    CHECK(pthread_create(&thread, NULL, ordinary_tt_thread, &ctx) == 0);
+    CHECK(wait_for_atomic(&ctx.snapshot_ready) == 0);
+    __atomic_store_n(&g_data_shm->header.magic, 0U, __ATOMIC_RELEASE);
+    CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 999999999ULL) == 2U);
+    CHECK(syscall(SYS_futex, (uint32_t*)&g_tt_shm->tasks[3].counter, FUTEX_WAKE,
+                  1, NULL, NULL, 0) >= 0);
+    CHECK(join_thread_bounded(thread) == 0);
+    if (ctx.result != -1)
+        fprintf(stderr, "ordinary overlay result=%d errno=%d\n", ctx.result,
+                ctx.error_number);
+    CHECK(ctx.result == -1);
+    if (ctx.error_number != ENOTSUP)
+        fprintf(stderr, "ordinary overlay errno=%d\n", ctx.error_number);
+    CHECK(ctx.error_number == ENOTSUP);
+    __atomic_store_n(&g_data_shm->header.magic, saved_magic, __ATOMIC_RELEASE);
+}
+
 static void test_initial_publication_is_retryable(void)
 {
     uint16_t model;
@@ -573,10 +597,10 @@ static void test_same_generation_role_publication(void)
     g_data_shm->pipeline[3].out_edges[0].dst_slot_idx = 1;
     g_data_shm->pipeline[3].out_edges[0].bit_idx = 0;
     g_data_shm->pipeline[3].ready_state =
-        timpani_data_source_word(1, TIMPANI_DATA_SOURCE_STATE_PUBLISHED);
+        timpani_data_source_word(2, TIMPANI_DATA_SOURCE_STATE_PUBLISHED);
     __atomic_store_n(&g_data_shm->header.magic, TIMPANI_DATA_MAGIC,
                      __ATOMIC_RELEASE);
-    CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 555555555ULL) == 2U);
+    CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 555555555ULL) == 3U);
     CHECK(syscall(SYS_futex, (uint32_t*)&g_tt_shm->tasks[3].counter, FUTEX_WAKE,
                   1, NULL, NULL, 0) >= 0);
     CHECK(wait_for_atomic(&ctx.error_seen) == 0);
@@ -639,7 +663,7 @@ static void test_missing_data_probe_retry(void)
                        MAP_SHARED, replacement_fd, 0);
     CHECK(replacement != MAP_FAILED);
     memcpy(replacement, g_data_shm, sizeof(*replacement));
-    timpani_evt_init();
+    timpani_evt_refresh_protocol_probe();
     CHECK(timpani_evt_wait(&event) == TIMPANI_EVT_E_STATE);
 
     munmap(replacement, sizeof(*replacement));
@@ -722,7 +746,7 @@ static void test_role_reclassification(void)
     g_data_shm->pipeline[3].ready_state =
         timpani_data_source_word(1, TIMPANI_DATA_SOURCE_STATE_FREE);
     CHECK(ttsched_shm_end_publish(g_tt_shm, publishing) == 6U);
-    CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 444444444ULL) == 3U);
+    CHECK(ttsched_shm_publish_release(g_tt_shm, 3, 444444444ULL) == 4U);
     CHECK(syscall(SYS_futex, (uint32_t*)&g_tt_shm->tasks[3].counter, FUTEX_WAKE,
                   1, NULL, NULL, 0) >= 0);
     CHECK(wait_for_atomic(&ctx.error_seen) == 0);
@@ -730,7 +754,7 @@ static void test_role_reclassification(void)
 
     g_data_shm->header.publication_guard = 0U;
     g_data_shm->pipeline[3].ready_state =
-        timpani_data_source_word(2, TIMPANI_DATA_SOURCE_STATE_PUBLISHED);
+        timpani_data_source_word(3, TIMPANI_DATA_SOURCE_STATE_PUBLISHED);
     atomic_store(&ctx.continue_wait, 1);
     CHECK(join_thread_bounded(thread) == 0);
     CHECK(ctx.result == 0);
@@ -855,6 +879,7 @@ int main(void)
     test_concurrent_fanout_preserves_dispatch();
     test_source_authorization();
     test_stale_pair();
+    test_ordinary_revalidates_overlay();
     test_initial_publication_is_retryable();
     test_tt_wait_retries_behind_release();
     test_wait_rechecks_pair();

@@ -97,7 +97,8 @@ static int evt_futex_wait(uint32_t* word, uint32_t expected)
 
     if (syscall(SYS_futex, word, FUTEX_WAIT, expected, &recheck, NULL, 0) == 0)
         return 0;
-    return errno == EAGAIN || errno == EINTR || errno == ETIMEDOUT ? 0 : -1;
+    if (errno == ETIMEDOUT) return 1;
+    return errno == EAGAIN || errno == EINTR ? 0 : -1;
 }
 
 /* One waiter per source (one worker thread). It can only fail for a bad
@@ -243,6 +244,13 @@ static struct timpani_evt_slot* evt_thread_slot(void)
 
 /* ---- public API ---- */
 
+void timpani_evt_refresh_protocol_probe(void)
+{
+    if (!g_tl_data_probe.data || !g_tl_data_probe.tt)
+        (void)timpani_data_probe_attach(&g_tl_data_probe, g_tl_name);
+    g_tl_data_conflict = timpani_data_probe_active(&g_tl_data_probe);
+}
+
 void timpani_evt_init(void)
 {
     char name[TIMPANI_EVT_NAME_LEN] = {0};
@@ -257,8 +265,7 @@ void timpani_evt_init(void)
         name[0] = '\0';
     name[TIMPANI_EVT_NAME_LEN - 1] = '\0';
     memcpy(g_tl_name, name, sizeof g_tl_name);
-    (void)timpani_data_probe_attach(&g_tl_data_probe, g_tl_name);
-    g_tl_data_conflict = timpani_data_probe_active(&g_tl_data_probe);
+    timpani_evt_refresh_protocol_probe();
     g_tl_slot = -1;
 }
 
@@ -322,8 +329,10 @@ int timpani_evt_wait(struct timpani_evt_event* ev)
             return 0;
         }
         if (took == TIMPANI_EVT_TAKE_INACTIVE) return evt_backoff_inactive();
-        if (evt_futex_wait(&sl->counter, word) != 0)
-            return evt_backoff_inactive();
+        {
+            const int wait_result = evt_futex_wait(&sl->counter, word);
+            if (wait_result != 0) return evt_backoff_inactive();
+        }
     }
 }
 
