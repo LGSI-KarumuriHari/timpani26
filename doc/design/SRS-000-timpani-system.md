@@ -47,10 +47,10 @@ This document defines the system, functional, and non-functional requirements th
 ### 3.2 Runtime Control & Safety
 | ID | Requirement | Mapping |
 |:--|:--|:--|
-| **REQ-FUN-006** | To guarantee a minimum monitoring cadence for L2 Sporadic Safety workloads, a Dual-Mode schedule combining CBS with a TT floor SHALL be supported. | DDR-002, DDR-007 |
+| **REQ-FUN-006** | To guarantee a minimum monitoring cadence for L2 Sporadic Safety workloads, a Dual-Mode schedule combining CBS with a TT floor SHALL be supported. **Note (2026-12-15, DDR-008 D-13):** The Dual-Mode schedule is not adopted in the current design. DDR-007 §0 and DDR-008 D-13 keep L2 as CBS only. Event silence monitoring (`WATCHDOG`) is P2 and not built. The deadline monitoring of DDR-008 P1 is a different function. Whether this requirement is kept, moved to the roadmap or withdrawn is not decided (open: Project Leader decision). | DDR-002, DDR-007 |
 | **REQ-FUN-007** | An API (`ttsched_wait_next_period()`, low-latency/futex-based) SHALL be provided so an application's period aligns exactly with its TT slot. | DDR-005 |
-| **REQ-FUN-008** | When an L1/L2 workload overruns its budget or misses its deadline, the system SHALL detect it and report to upper layers via a fault ring buffer (`fault_ringbuf`). | DDR-005, DDR-008 |
-| **REQ-FUN-009** | Event-driven (L2) workloads SHALL be identified/observed at the middleware dispatch boundary, transport-independently, and their MIT (Minimum Inter-arrival Time) violations and latency SHALL be monitored. | DDR-008 |
+| **REQ-FUN-008** | When an L1/L2 workload overruns its budget or misses its deadline, the system SHALL detect it and report it to upper layers. A TT deadline miss and an L2 budget overrun are reported through the fault ring buffer (`fault_ringbuf`); an L2 deadline miss is detected by the DeadlineMonitor of TIMPANI-N and reported through the Event counting path (DDR-008 D-10, D-20). | DDR-005, DDR-008 |
+| **REQ-FUN-009** | Event-driven (L2) workloads SHALL be identified/observed at the middleware dispatch boundary, transport-independently, and their MIT (Minimum Inter-arrival Time) violations and latency SHALL be monitored. **Note (2026-12-15, DDR-008 D-25, D-26):** In P1 of feature 008, Events are identified through the explicit Event connection of `libtimpani_evt`, transport-independently. MIT violations and deadline misses are counted and reported. Observation at the middleware dispatch boundary and latency monitoring are P2 (REQ-008 §9). Whether the requirement sentence is reworded is not decided (open: Project Leader decision). | DDR-008 |
 
 ### 3.3 Interface & Communication
 | ID | Requirement | Mapping |
@@ -71,7 +71,7 @@ This document defines the system, functional, and non-functional requirements th
 ### 3.6 Fault & Recovery
 | ID | Requirement | Mapping |
 |:--|:--|:--|
-| **REQ-FUN-014** | The system SHALL detect and report the scheduling-anomaly classes — deadline miss, CBS budget overrun, MIT violation, wakeup-latency exceedance — distinguishing normal isolation control (e.g. budget exhaustion) from true faults. | DDR-008, DDR-012 |
+| **REQ-FUN-014** | The system SHALL detect and report the scheduling-anomaly classes — deadline miss, CBS budget overrun, MIT violation, wakeup-latency exceedance — distinguishing normal isolation control (e.g. budget exhaustion) from true faults. In P1 of DDR-008 the reported classes are deadline miss (`DMISS`), CBS budget overrun (`BUDGET_EXCEED`, informational) and MIT violation (`MIT_VIOLATION`). Wakeup-latency exceedance and cause classification are P2 (DDR-008 D-11, D-26, D-29). | DDR-008, DDR-012 |
 | **REQ-FUN-015** | On a recovery decision, the system SHALL enforce STOP/RESTART via `RecoveryService.EnforceRecoveryPolicy` → `RecoverySignal`, evicting the workload's schedule-table entries and BPF state. | DDR-003, DDR-011, DDR-012 |
 
 ### 3.7 Time Synchronization
@@ -88,7 +88,7 @@ This document defines the system, functional, and non-functional requirements th
 | **REQ-NFR-001** | **Temporal determinism**: timer-firing jitter for L1 TT workloads SHALL be bounded to tens of μs. | Performance | DDR-002, DDR-011 |
 | **REQ-NFR-002** | **Freedom From Interference (FFI)**: hardware-level CPU isolation between Safety (L1/L2) and NonSafety (L3/L4) SHALL be guaranteed (toward ISO 26262). | Safety | DDR-002, DDR-004 |
 | **REQ-NFR-003** | **Application transparency**: workloads SHALL be scheduled via cgroup mapping without setting kernel thread scheduling attributes (SCHED_FIFO, priority) themselves. | Usability | DDR-002, DDR-005 |
-| **REQ-NFR-004** | **Restart resilience**: a workload's identity SHALL be resolved primarily from Pullpiri deployment metadata + cgroup; thread name (`comm`) is a PoC/diagnostic fallback only. On container restart (pid change), policy SHALL be re-applied via this identity. | Reliability | DDR-005, DDR-008 (Decision 3B) |
+| **REQ-NFR-004** | **Restart resilience**: a workload's identity SHALL be resolved primarily from Pullpiri deployment metadata + cgroup; thread name (`comm`) is a PoC/diagnostic fallback only. On container restart (pid change), policy SHALL be re-applied via this identity. **Note (2026-12-15, REQ-008 A-03):** In P1 of feature 008 an L2 task thread is identified by its thread name, which equals `task_id` (REQ-008 A-03). Identification from Pullpiri metadata and cgroup is P2 (REQ-008 §9 item 8). Whether the requirement sentence is reworded is not decided (open: Project Leader decision). | Reliability | DDR-005, DDR-008 (D-12) |
 | **REQ-NFR-005** | **Multi-core scalability**: the timer subsystem SHALL scale across isolated CPUs (per-CPU timer threads) so that slots scheduled at the same instant on different CPUs fire correctly. | Performance | DDR-011 |
 
 ---
@@ -101,7 +101,7 @@ Forward-looking requirements that are not yet detailed at the current developmen
 | ID | Requirement |
 |:--|:--|
 | **REQ-AI-001** | Derive concrete control requirements for AI workloads (e.g. NPU allocation, chunk-based execution). *(future scope)* |
-| **REQ-ED-001** | Provide dispatch-boundary observation + CBS-linked control (Event Monitor) for sporadic (L2) workloads, validated with a SOME/IP ADAS (FCW) PoC. *(future scope; see DDR-008)* |
+| **REQ-ED-001** | Provide dispatch-boundary observation + CBS-linked control (Event Monitor) for sporadic (L2) workloads, validated with a SOME/IP ADAS (FCW) PoC. *(DDR-008 P1 provides the basic event-driven operation with the explicit Event API `libtimpani_evt`, merged by PR #87; the FCW sample on that API is in open PR #105. Observation at the middleware dispatch boundary and the Event Monitor stay future scope; see DDR-008 and REQ-008 §9.)* |
 | **REQ-DD-001** | Provide pipeline/DAG data-flow control with deadline tracking, validated with a Data-Driven (sensor-fusion) PoC. *(future scope)* |
 
 ### 5.2 Longer-term

@@ -47,10 +47,10 @@ SPDX-License-Identifier: MIT
 ### 3.2 런타임 제어 및 안전성
 | ID | 요구사항 | 매핑 |
 |:--|:--|:--|
-| **REQ-FUN-006** | L2 Sporadic Safety 워크로드의 최소 감시 주기 보장을 위해 CBS와 TT Floor를 결합한 Dual-Mode 스케줄링을 지원해야 한다. | DDR-002, DDR-007 |
+| **REQ-FUN-006** | L2 Sporadic Safety 워크로드의 최소 감시 주기 보장을 위해 CBS와 TT Floor를 결합한 Dual-Mode 스케줄링을 지원해야 한다. **참고 (2026-12-15, DDR-008 D-13):** Dual-Mode 스케줄링은 현재 설계에서 채택하지 않는다. DDR-007 §0과 DDR-008 D-13은 L2를 CBS 단독으로 유지한다. Event 침묵 감시(`WATCHDOG`)는 P2이며 미구현이다. DDR-008 P1의 데드라인 감시는 이와 다른 기능이다. 이 요구사항을 유지할지, 로드맵으로 옮길지, 철회할지는 정해지지 않았다 (미결: 프로젝트 리더 결정). | DDR-002, DDR-007 |
 | **REQ-FUN-007** | 애플리케이션 주기가 TT 슬롯과 정확히 동기화되도록 저지연(Futex 기반) API `ttsched_wait_next_period()`를 제공해야 한다. | DDR-005 |
-| **REQ-FUN-008** | L1/L2 워크로드가 예산(Budget)을 초과하거나 데드라인을 놓치면, 이를 감지하고 예외 링버퍼(`fault_ringbuf`)를 통해 상위에 리포트해야 한다. | DDR-005, DDR-008 |
-| **REQ-FUN-009** | 이벤트 구동형(L2) 워크로드는 전송 계층과 무관하게 미들웨어 디스패치 경계에서 식별/관측되고, MIT(Minimum Inter-arrival Time) 위반 및 지연이 감시되어야 한다. | DDR-008 |
+| **REQ-FUN-008** | L1/L2 워크로드가 예산(Budget)을 초과하거나 데드라인을 놓치면, 이를 감지하고 상위에 리포트해야 한다. TT 데드라인 미스와 L2 예산 초과는 예외 링버퍼(`fault_ringbuf`)로 리포트한다. L2 데드라인 미스는 TIMPANI-N의 DeadlineMonitor가 감지하고 Event 계수 경로로 리포트한다 (DDR-008 D-10, D-20). | DDR-005, DDR-008 |
+| **REQ-FUN-009** | 이벤트 구동형(L2) 워크로드는 전송 계층과 무관하게 미들웨어 디스패치 경계에서 식별/관측되고, MIT(Minimum Inter-arrival Time) 위반 및 지연이 감시되어야 한다. **참고 (2026-12-15, DDR-008 D-25, D-26):** feature 008의 P1에서 Event는 전송 계층과 무관하게 `libtimpani_evt`의 명시적 Event 연결로 식별한다. MIT 위반과 데드라인 미스는 계수하고 리포트한다. 미들웨어 디스패치 경계 관측과 지연 감시는 P2이다 (REQ-008 §9). 요구사항 문장을 고칠지는 정해지지 않았다 (미결: 프로젝트 리더 결정). | DDR-008 |
 
 ### 3.3 인터페이스 및 통신
 | ID | 요구사항 | 매핑 |
@@ -71,7 +71,7 @@ SPDX-License-Identifier: MIT
 ### 3.6 폴트 및 복구
 | ID | 요구사항 | 매핑 |
 |:--|:--|:--|
-| **REQ-FUN-014** | 시스템은 스케줄링 이상 부류 — deadline miss, CBS budget overrun, MIT 위반, wakeup-latency 초과 — 를 감지·리포트하되, 정상 격리 제어(예: budget 소진)와 진짜 fault를 구분해야 한다. | DDR-008, DDR-012 |
+| **REQ-FUN-014** | 시스템은 스케줄링 이상 부류 — deadline miss, CBS budget overrun, MIT 위반, wakeup-latency 초과 — 를 감지·리포트하되, 정상 격리 제어(예: budget 소진)와 진짜 fault를 구분해야 한다. DDR-008의 P1에서 리포트하는 부류는 deadline miss(`DMISS`), CBS budget overrun(`BUDGET_EXCEED`, 정보성), MIT 위반(`MIT_VIOLATION`)이다. wakeup-latency 초과와 원인 분류는 P2이다 (DDR-008 D-11, D-26, D-29). | DDR-008, DDR-012 |
 | **REQ-FUN-015** | 복구 결정 시, 시스템은 `RecoveryService.EnforceRecoveryPolicy` → `RecoverySignal`로 STOP/RESTART를 집행하고, 해당 워크로드의 Schedule Table 및 BPF 상태를 evict해야 한다. | DDR-003, DDR-011, DDR-012 |
 
 ### 3.7 시간 동기화
@@ -88,7 +88,7 @@ SPDX-License-Identifier: MIT
 | **REQ-NFR-001** | **시간적 결정론**: L1 TT 워크로드의 타이머 발화 지터(Jitter)는 수십 μs 이내로 보장되어야 한다. | Performance | DDR-002, DDR-011 |
 | **REQ-NFR-002** | **상호 간섭 배제(FFI)**: Safety(L1/L2)와 NonSafety(L3/L4) 간 하드웨어 레벨 CPU 격리가 보장되어야 한다(ISO 26262 지향). | Safety | DDR-002, DDR-004 |
 | **REQ-NFR-003** | **애플리케이션 투명성**: 워크로드는 커널 스케줄링 속성(SCHED_FIFO, priority)을 직접 설정하지 않고 cgroup 매핑으로 투명하게 스케줄링되어야 한다. | Usability | DDR-002, DDR-005 |
-| **REQ-NFR-004** | **재시작 복원력**: 워크로드 식별은 우선적으로 Pullpiri 배포 메타데이터 + cgroup으로 해석되어야 하며, thread name(`comm`)은 PoC/진단용 fallback에 한한다. 컨테이너 재시작(pid 변경) 시 이 식별로 정책이 재적용되어야 한다. | Reliability | DDR-005, DDR-008 (결정 3B) |
+| **REQ-NFR-004** | **재시작 복원력**: 워크로드 식별은 우선적으로 Pullpiri 배포 메타데이터 + cgroup으로 해석되어야 하며, thread name(`comm`)은 PoC/진단용 fallback에 한한다. 컨테이너 재시작(pid 변경) 시 이 식별로 정책이 재적용되어야 한다. **참고 (2026-12-15, REQ-008 A-03):** feature 008의 P1에서 L2 task 스레드는 `task_id`와 같은 thread name으로 식별한다 (REQ-008 A-03). Pullpiri 메타데이터와 cgroup 기반 식별은 P2이다 (REQ-008 §9 항목 8). 요구사항 문장을 고칠지는 정해지지 않았다 (미결: 프로젝트 리더 결정). | Reliability | DDR-005, DDR-008 (D-12) |
 | **REQ-NFR-005** | **멀티코어 확장성**: 타이머 서브시스템은 격리 CPU 전반으로 확장(per-CPU 타이머 스레드)되어, 서로 다른 CPU에서 같은 시각에 예약된 슬롯이 올바르게 발화되어야 한다. | Performance | DDR-011 |
 
 ---
@@ -101,7 +101,7 @@ SPDX-License-Identifier: MIT
 | ID | 요구사항 |
 |:--|:--|
 | **REQ-AI-001** | AI 워크로드용 구체적 제어 요구사항(예: NPU 할당, chunk-based execution)을 도출한다. *(future scope)* |
-| **REQ-ED-001** | Sporadic(L2) 워크로드를 위한 디스패치 경계 관측 + CBS 연계 제어(Event Monitor)를 제공하고, SOME/IP ADAS(FCW) PoC로 검증한다. *(future scope; DDR-008 참조)* |
+| **REQ-ED-001** | Sporadic(L2) 워크로드를 위한 디스패치 경계 관측 + CBS 연계 제어(Event Monitor)를 제공하고, SOME/IP ADAS(FCW) PoC로 검증한다. *(DDR-008 P1은 명시적 Event API `libtimpani_evt`로 Event-Driven 기본 동작을 제공하며, PR #87로 병합되었다. 이 API를 쓰는 FCW 샘플은 열린 PR #105에 있다. 미들웨어 디스패치 경계 관측과 Event Monitor는 future scope로 남는다. DDR-008, REQ-008 §9 참조.)* |
 | **REQ-DD-001** | 파이프라인/DAG 데이터 흐름 제어와 마감 시간 추적을 제공하고, Data-Driven(센서 퓨전) PoC로 검증한다. *(future scope)* |
 
 ### 5.2 중장기

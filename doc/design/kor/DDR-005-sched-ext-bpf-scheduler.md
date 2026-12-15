@@ -180,6 +180,8 @@ HSF Level 2 (워크로드 / Leaf)
 └─────────────────────────────────────────────────────────────┘
 ```
 
+> **참고 (2026-12-15, DDR-008 D-10, D-20):** 그림의 map 목록에서 `fault_ringbuf`는 deadline miss 이벤트만이 아니라 fault 이벤트를 전달한다. TT deadline miss와 L2 `BUDGET_EXCEED`이다. L2 deadline miss는 `fault_ringbuf`를 거치지 않는다.
+
 ---
 
 ## BPF Map 상세 정의
@@ -240,6 +242,8 @@ struct FaultEvent {
     u8  fault_type;        // 0=DMISS, 1=BUDGET_EXCEED
 };
 ```
+
+> **참고 (2026-12-15, DDR-008 D-10, D-20):** `fault_ringbuf`는 TT deadline miss 이벤트와 L2 `BUDGET_EXCEED` 이벤트를 전달한다. `fault_type`에서 `0=DMISS`는 TT 경로에서만 쓰고 `1=BUDGET_EXCEED`는 L2용이다. L2 deadline miss와 MIT 위반은 BPF에서 판정하지 않는다.
 
 ---
 
@@ -540,6 +544,8 @@ Container stop → start 시 pid/tid가 변경된다. 이름 기반 식별이므
 
 **L1/L2 모두 필수 사용.**
 
+> **참고 (2026-12-15, DDR-008 D-14, D-18, D-25):** `ttsched_wait_next_period()`는 모든 L1(TT) task에 필수이다. L2 워커는 이를 호출하지 않는다. 명시적 Event 연결을 쓰는 L2 워커는 `libtimpani_evt`의 `timpani_evt_wait()` / `timpani_evt_done()` 쌍을 쓴다. 표준 블로킹만 쓰는 L2 task는 호출이 필요 없다.
+
 sched_ext가 커널 수준에서 TT 슬롯 타이밍에 맞춰 task를 dispatch하지만, 앱이 자체 timer/sleep으로 주기를 관리하면 앱의 wakeup 시점과 TT 슬롯 시작 시점 사이에 위상차가 발생하여 jitter가 증가한다.
 
 ```
@@ -587,6 +593,8 @@ void* task_thread(void* arg) {
 | **L2** | **필수** | **필수** | 불필요 | 미사용 시 jitter 증가, 예산 낭비 |
 | **L3/L4** | 불필요 | 불필요 | 불필요 | TIMPANI 관할 외 |
 
+> **참고 (2026-12-15, DDR-008 D-14, D-25):** L2 행은 현재 다음과 같다. `pthread_setname_np`: 필수. `ttsched_wait_next_period()`: 쓰지 않는다(TT 전용). Event 연결이 있으면 L2 워커는 `libtimpani_evt`의 `timpani_evt_wait()` / `timpani_evt_done()`을 호출한다. Event 연결이 없으면 호출하지 않는다.
+
 > **기존 timpani 25 대비 변경**: `sigwait()` 기반 main loop 강제가 **완전 제거**됨. 앱의 main loop 구조는 자유이며, `ttsched_wait_next_period()` 한 줄로 대체.
 
 ### 기존 timpani 25 → 26 앱 마이그레이션
@@ -625,4 +633,5 @@ while (1) {
 | `timpani-n/src/bpf/maps.h` | 신규 — BPF map 정의 |
 | `timpani-n/src/task_registry.c` | 신규 — cgroup 감시 + thread name 매칭 → task_meta_map 등록 |
 | `timpani-n/src/trace_bpf.c` | fault_ringbuf polling 통합 |
-| `sample-apps/src/libttsched.h` | 신규 — ttsched_wait_next_period() 경량 라이브러리 |
+| `sample-apps/src/libttsched.h` | 신규 — ttsched_wait_next_period() 경량 라이브러리 (TT 전용) |
+| `sample-apps/src/timpani_evt.h`, `libtimpani_evt.c` | L2 Event 라이브러리 `libtimpani_evt` (post, wait, done)와 자체 SHM 객체 `/timpani_evt` — DDR-008 D-25에서 정의 |

@@ -180,6 +180,8 @@ HSF Level 2 (Workload / Leaf)
 └─────────────────────────────────────────────────────────────┘
 ```
 
+> **Note (2026-12-15, DDR-008 D-10, D-20):** In the map list of the diagram, `fault_ringbuf` carries fault events, not only deadline miss events: the TT deadline miss and the L2 `BUDGET_EXCEED`. An L2 deadline miss does not pass through `fault_ringbuf`.
+
 ---
 
 ## BPF Map Detailed Definition
@@ -240,6 +242,8 @@ struct FaultEvent {
     u8  fault_type;        // 0=DMISS, 1=BUDGET_EXCEED
 };
 ```
+
+> **Note (2026-12-15, DDR-008 D-10, D-20):** `fault_ringbuf` carries the TT deadline miss and the L2 `BUDGET_EXCEED` events. In `fault_type`, `0=DMISS` is used on the TT path only and `1=BUDGET_EXCEED` is for L2. An L2 deadline miss and an MIT violation are not judged in BPF.
 
 ---
 
@@ -548,6 +552,8 @@ pid/tid changes on Container stop → start. Name-based identification makes res
 
 **Required for all L1/L2.**
 
+> **Note (2026-12-15, DDR-008 D-14, D-18, D-25):** `ttsched_wait_next_period()` is required for all L1 (TT) tasks. An L2 worker does not call it. An L2 worker with an explicit Event connection uses the pair `timpani_evt_wait()` / `timpani_evt_done()` of `libtimpani_evt`. An L2 task that only blocks in the standard way needs no call.
+
 Although sched_ext dispatches tasks at TT slot timings at the kernel level, if the app manages its period with its own timer/sleep, a phase difference arises between the app's wakeup time and the TT slot start time, increasing jitter.
 
 ```
@@ -595,6 +601,8 @@ Futex was chosen for its low latency, absence of file-descriptor overhead, and p
 | **L2** | **Required** | **Required** | Not needed | Increased jitter and wasted budget if not used |
 | **L3/L4** | Not needed | Not needed | Not needed | Outside TIMPANI scope |
 
+> **Note (2026-12-15, DDR-008 D-14, D-25):** The L2 row holds now as follows. `pthread_setname_np`: required. `ttsched_wait_next_period()`: not used (TT only). With an Event connection the L2 worker calls `timpani_evt_wait()` / `timpani_evt_done()` of `libtimpani_evt`. Without an Event connection it makes no call.
+
 > **Change from Timpani 25**: `sigwait()`-based main loop enforcement is **completely removed**. The app's main loop structure is free; replaced by a single `ttsched_wait_next_period()` call.
 
 ### App Migration from Timpani 25 to 26
@@ -633,4 +641,5 @@ Migration cost: **2-line change** (`sigwait` → `ttsched_wait_next_period`, rem
 | `timpani-n/src/bpf/maps.h` | New — BPF map definitions |
 | `timpani-n/src/task_registry.c` | New — cgroup monitoring + thread name matching → task_meta_map registration |
 | `timpani-n/src/trace_bpf.c` | Integrate fault_ringbuf polling |
-| `sample-apps/src/libttsched.h` | New — ttsched_wait_next_period() lightweight library |
+| `sample-apps/src/libttsched.h` | New — ttsched_wait_next_period() lightweight library (TT only) |
+| `sample-apps/src/timpani_evt.h`, `libtimpani_evt.c` | L2 Event library `libtimpani_evt` (post, wait, done) with its own SHM object `/timpani_evt` — defined in DDR-008 D-25 |
