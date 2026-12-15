@@ -682,8 +682,7 @@ static void reset_evt_object(uint32_t instance)
         munmap(g_evt_shm, sizeof(*g_evt_shm));
     if (g_evt_fd >= 0) close(g_evt_fd);
     CHECK(shm_unlink(TIMPANI_EVT_SHM_PATH) == 0 || errno == ENOENT);
-    g_evt_fd =
-        shm_open(TIMPANI_EVT_SHM_PATH, O_CREAT | O_EXCL | O_RDWR, 0660);
+    g_evt_fd = shm_open(TIMPANI_EVT_SHM_PATH, O_CREAT | O_EXCL | O_RDWR, 0660);
     CHECK(g_evt_fd >= 0);
     CHECK(ftruncate(g_evt_fd, sizeof(struct timpani_evt_shm)) == 0);
     g_evt_shm = mmap(NULL, sizeof(*g_evt_shm), PROT_READ | PROT_WRITE,
@@ -998,8 +997,7 @@ static void test_fanout_convergence_next_cycle(void)
     CHECK(timpani_data_ld32(&g_data_shm->pipeline[1].dispatch_counter) == 1U);
     /* The next cycle signals the destination while the stalled caller
      * has observed (and must not use) sequence job_token+1. */
-    timpani_data_st64(&g_data_shm->pipeline[1].ready_state,
-                      next_cycle_ready);
+    timpani_data_st64(&g_data_shm->pipeline[1].ready_state, next_cycle_ready);
     atomic_store(&staller.allow_winner, 1);
     CHECK(join_thread_bounded(staller_thread) == 0);
     CHECK(staller.result == 0);
