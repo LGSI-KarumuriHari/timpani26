@@ -82,7 +82,7 @@ The state is read from the code of develop_1.0 (merged by PR #87) and from open 
 | D-08 | Built differently | The per-CPU queues use plain insertion order. The activation-time (vtime) key is not used. |
 | D-09 | P2 in part (D-26) | develop_1.0 checks the per-CPU utilization bound; the minimum gap only warns. Open PR #104 adds the L2 parameter checks, the reject reasons and the limit of 16 per CPU. Condition (3) is P2. |
 | D-10 | P2 in part (D-26) | The counting, BUDGET_EXCEED and MIT_VIOLATION paths are built. Flags and miss detail are not built. The workload DMISS gate (D-27) is in open PR #104. |
-| D-11 | Changed in part by D-29 | Built: the FaultType values and `count`. Not added: the MIT field, flags, `job_gen`/`job_seq`, and the CbsConfig CPU and MIT fields. |
+| D-11 | Changed in part by D-29 | Built: the FaultType values and `count`. Not added: the MIT field, the `timestamp_ns` of the schedinfo FaultInfo, flags, `job_gen`/`job_seq`, and the CbsConfig CPU and MIT fields. |
 | D-12 | Built differently | develop_1.0 scans once at startup, with no periodic rescan. Open PR #104 applies the stored table again from the 1 s main loop of TIMPANI-N when a missing task appears. |
 | D-13 | Holds | There is no watchdog or silence monitor. `WATCHDOG` is only a reserved value (P2). |
 | D-14 | Not re-checked | The DDR-005 text was not checked. |
@@ -90,7 +90,7 @@ The state is read from the code of develop_1.0 (merged by PR #87) and from open 
 | D-16 | P2 in part (D-26) | The cumulative statistics in each slot are built and stay P1. The Job record and `job_trace_rb` are not built. |
 | D-17 | Holds; names changed (D-25); rules not re-checked | The `/timpani_evt` object has no slot `kind`; a slot is active or not (D-25). Rules (a) to (h) were not re-checked one by one. |
 | D-18 | Holds; names changed (D-25) | One Event per wait. `done` is required. `wait` returns E_STATE while a Job is open. |
-| D-19 | Holds; names changed (D-25) | Queue depth 8, payload 64 B, 128 B record. The object has 32 slots and is 38,976 bytes. |
+| D-19 | Holds in part; names changed (D-25) | Queue depth 8, payload 64 B, 128 B record. The object has 32 slots and is 38,976 bytes. Not built (P1): the Restart rule. At daemon start the old `/timpani_evt` object is unlinked without `magic = 0`, closing sweep, wake-up or final counts (`evt_shm_owner.cpp`; STATUS-008 FR-N-029). |
 | D-20 | Built differently | A 1 ms scan at FIFO 97 with one CAS per Job. The miss-record queue and the THROTTLED fill are not built (P2). Reporting is by counter polling. |
 | D-21 | Holds | There is no classification field in either protocol or in the code. |
 | D-22 | Holds | CBS replenishment uses `T_s`. With no TT periods the table hyperperiod is 0 (OI-25 open). Of the verification named in D-22, AC-008-18 is P2 (REQ-008 section 5). |
@@ -405,7 +405,7 @@ Condition (3) is checked again not only for the newly added task, but for **all*
 
 ### D-10. Fault Sources, Classification, and Reporting Paths — P1
 
-> **State (2026-12-14):** P2 in part (D-26): flags and the miss detail are not built. The counting, BUDGET_EXCEED and MIT_VIOLATION paths are built. The DMISS report rule changes under D-27 (once per workload; the gate is in open PR #104).
+> **State (2026-12-14):** P2 in part (D-26): flags and the miss detail are not built. The counting, BUDGET_EXCEED and MIT_VIOLATION paths are built. The DMISS report rule changes under D-27 (once per workload; the gate is in open PR #104). The `timestamp_ns` of the schedinfo FaultInfo is not added in P1 (D-29); the fault time reaches TIMPANI-O only.
 
 **Decision**
 
@@ -456,7 +456,7 @@ Condition (3) is checked again not only for the newly added task, but for **all*
 
 ### D-11. proto Change Scope (P1, field additions only, all subject to explicit approval)
 
-> **State (2026-12-14):** Changed in part by D-29: the FaultType values and `FaultInfo.count` are merged (PR #87). The MIT field, the flags, `job_gen`/`job_seq`, and the CbsConfig CPU and MIT fields are not added in P1.
+> **State (2026-12-14):** Changed in part by D-29: the FaultType values and `FaultInfo.count` are merged (PR #87). The MIT field, the `timestamp_ns` of the schedinfo FaultInfo, the flags, `job_gen`/`job_seq`, and the CbsConfig CPU and MIT fields are not added in P1.
 
 **Decision**: protobuf changes only add fields, and existing numbers are not changed. **All protobuf changes require explicit approval.** If an item is not approved, the corresponding function reports only counts or is implemented without that function. Numbers are finalized in LLD-008.
 
@@ -733,7 +733,7 @@ A timer expiry and the actual execution of detection are different. Because of s
 ### D-26. P1 Scope: Basic Event-Driven Operation — P1 and P2 (Project Leader decisions 2026-12-07 and 2026-12-09)
 
 **Decision**
-- **P1 = basic event-driven operation.** (1) A posted Event becomes exactly one Job, or it is rejected and counted. (2) The contract violations deadline miss (DMISS), budget exceed (BUDGET_EXCEED) and MIT violation are detected, counted and reported to Pullpiri with the identity of the task, the node and a time. The basic operation is: an L2 task is declared with MIT, budget, deadline and CPU; the request is accepted or rejected per CPU; one Event gives one Job; the three violations are detected, counted and reported; the samples show it.
+- **P1 = basic event-driven operation.** (1) A posted Event becomes exactly one Job, or it is rejected and counted. (2) The contract violations deadline miss (DMISS), budget exceed (BUDGET_EXCEED) and MIT violation are detected, counted and reported to Pullpiri. The report from TIMPANI-N to TIMPANI-O carries the identity of the task, the node and a time; the report from TIMPANI-O to Pullpiri carries the workload, the node, the task, the fault type and the count, and has no time field in P1 (D-29). The basic operation is: an L2 task is declared with MIT, budget, deadline and CPU; the request is accepted or rejected per CPU; one Event gives one Job; the three violations are detected, counted and reported; the samples show it.
 - **P2 = everything beyond detecting and reporting.** Cause classification (miss detail, flags such as MIT_RELATED), reaction and recovery, time isolation guarantees, diagnosis (Job record, Job log, trace channel, histograms), and quantitative bounds with their measurement.
 - **Test for one item:** does the basic operation fail, or stay unobservable, without it? If yes it is P1, if no it is P2.
 - **`P1*`** marks an item with a basic part in P1 and a remaining part in P2 (a bound, a measurement, a diagnostic output). The cut of each `P1*` requirement is listed in SRS-008 section 1.6.
@@ -766,8 +766,9 @@ A timer expiry and the actual execution of detection are different. Because of s
 **Decision**
 - The protobuf changes of P1 are the FaultType values `BUDGET_EXCEED` and `MIT_VIOLATION` and the field `FaultInfo.count` (node_control field 10, schedinfo field 7). Nothing else is added in P1.
 - Not added: `TaskInfo.min_inter_arrival_us`, a MIT or CPU field in `CbsConfig`, `flags`, `job_seq` and `job_gen` in FaultInfo, `timestamp_ns` in the schedinfo FaultInfo (field 6 is kept free).
-- Therefore, in P1: the MIT of an L2 source is the `period` of the task (so $T_s \le MIT$ holds by construction and the check that remains is $D \le MIT$); the CPU of a CBS entry is taken from the partition cpuset of the table; the time of a fault report is the existing `timestamp_ns` of the node_control FaultInfo (filled by open PR #104).
+- Therefore, in P1: the MIT of an L2 source is the `period` of the task (so $T_s \le MIT$ holds by construction and the check that remains is $D \le MIT$); the CPU of a CBS entry is taken from the partition cpuset of the table; the time of a fault report is the existing `timestamp_ns` of the node_control FaultInfo (filled by open PR #104). With PR #104 this time reaches TIMPANI-O, which writes it to its log (`node_time_ns`); on develop_1.0 the field is not set and not logged. The report from TIMPANI-O to Pullpiri has no time field in P1.
 - Open: a dedicated MIT input field. It needs a protobuf approval; it is P2 unless the Project Leader decides otherwise.
+- Open: a time field in the schedinfo FaultInfo, so that the fault time reaches Pullpiri. It needs a protobuf approval; it is P2 unless the Project Leader decides otherwise.
 - This changes the MIT source of D-05 and the field list of D-11.
 
 **Consequences**: State: the protobuf changes are merged (PR #87).

@@ -82,7 +82,7 @@ REQ-008 §1.3/§10이 정리한 바와 같이, `timpani26`에는 L2(CBS) 경로�
 | D-08 | 다르게 구현됨 | CPU별 큐는 단순 삽입 순서를 쓴다. 활성화 시각(vtime) 키는 쓰지 않는다. |
 | D-09 | 일부 P2 (D-26) | develop_1.0은 CPU별 이용률 상한을 검사하며 최소 gap은 경고만 한다. 열린 PR #104는 L2 파라미터 검사, 거절 사유, CPU당 16개 상한을 추가한다. 조건 (3)은 P2다. |
 | D-10 | 일부 P2 (D-26) | 계수, BUDGET_EXCEED, MIT_VIOLATION 경로가 구현되었다. flags와 미스 상세는 구현되지 않았다. 워크로드 DMISS 게이트(D-27)는 열린 PR #104에 있다. |
-| D-11 | D-29로 일부 변경 | 구현됨: FaultType 값과 `count`. 추가하지 않음: MIT 필드, flags, `job_gen`/`job_seq`, CbsConfig의 CPU와 MIT 필드. |
+| D-11 | D-29로 일부 변경 | 구현됨: FaultType 값과 `count`. 추가하지 않음: MIT 필드, schedinfo FaultInfo의 `timestamp_ns`, flags, `job_gen`/`job_seq`, CbsConfig의 CPU와 MIT 필드. |
 | D-12 | 다르게 구현됨 | develop_1.0은 시작할 때 한 번 스캔하며 주기 재스캔은 없다. 열린 PR #104는 없던 태스크가 나타나면 TIMPANI-N의 1 s 메인 루프에서 저장된 테이블을 다시 적용한다. |
 | D-13 | 유지 | 워치독이나 침묵 감시는 없다. `WATCHDOG`은 예약 값일 뿐이다(P2). |
 | D-14 | 재확인 안 함 | DDR-005 본문은 확인하지 않았다. |
@@ -90,7 +90,7 @@ REQ-008 §1.3/§10이 정리한 바와 같이, `timpani26`에는 L2(CBS) 경로�
 | D-16 | 일부 P2 (D-26) | 각 슬롯의 누적 통계는 구현되어 P1에 남는다. Job 기록과 `job_trace_rb`는 구현되지 않았다. |
 | D-17 | 유지, 이름 변경 (D-25), 규칙 재확인 안 함 | `/timpani_evt` 객체에는 슬롯 `kind`가 없다. 슬롯은 활성이거나 아니다(D-25). 규칙 (a)~(h)는 하나씩 재확인 안 함. |
 | D-18 | 유지, 이름 변경 (D-25) | wait 한 번에 Event 한 건. `done`은 필수다. Job이 열려 있는 동안 `wait`는 E_STATE를 돌려준다. |
-| D-19 | 유지, 이름 변경 (D-25) | 큐 깊이 8, payload 64 B, 128 B 레코드. 객체는 32 슬롯이며 38,976 바이트다. |
+| D-19 | 일부 유지, 이름 변경 (D-25) | 큐 깊이 8, payload 64 B, 128 B 레코드. 객체는 32 슬롯이며 38,976 바이트다. 미구현 (P1): 재시작 규칙. 데몬 시작 시 기존 `/timpani_evt` 객체는 `magic = 0`, 닫기 sweep, wake-up, 최종 계수 없이 unlink된다(`evt_shm_owner.cpp`, STATUS-008 FR-N-029). |
 | D-20 | 다르게 구현됨 | FIFO 97의 1 ms 주기 스캔, Job당 CAS 한 번. 미스 기록 큐와 THROTTLED 채움은 구현되지 않았다(P2). 보고는 카운터 폴링으로 한다. |
 | D-21 | 유지 | 프로토콜과 코드 어디에도 분류 필드가 없다. |
 | D-22 | 유지 | CBS 보충은 `T_s`를 쓴다. TT 주기가 없으면 테이블 hyperperiod는 0이다(OI-25 미결). D-22에 적힌 검증 중 AC-008-18은 P2다(REQ-008 §5). |
@@ -405,7 +405,7 @@ P2에서 키를 절대 마감으로 바꿔 **EDF**로 전환하고, 수용식을
 
 ### D-10. 폴트 원천·분류·보고 경로 — P1
 
-> **상태 (2026-12-14):** 일부 P2 (D-26): flags와 미스 상세는 구현되지 않았다. 계수, BUDGET_EXCEED, MIT_VIOLATION 경로는 구현되었다. DMISS 보고 규칙은 D-27로 바뀐다(워크로드당 한 번, 게이트는 열린 PR #104에 있다).
+> **상태 (2026-12-14):** 일부 P2 (D-26): flags와 미스 상세는 구현되지 않았다. 계수, BUDGET_EXCEED, MIT_VIOLATION 경로는 구현되었다. DMISS 보고 규칙은 D-27로 바뀐다(워크로드당 한 번, 게이트는 열린 PR #104에 있다). schedinfo FaultInfo의 `timestamp_ns`는 P1에 추가되지 않으며(D-29), 폴트 시각은 TIMPANI-O까지만 도달한다.
 
 **결정**
 
@@ -456,7 +456,7 @@ P2에서 키를 절대 마감으로 바꿔 **EDF**로 전환하고, 수용식을
 
 ### D-11. proto 변경 범위(P1, 필드 추가만, 모두 명시 승인 대상)
 
-> **상태 (2026-12-14):** D-29로 일부 변경: FaultType 값과 `FaultInfo.count`는 병합되었다(PR #87). MIT 필드, flags, `job_gen`/`job_seq`, CbsConfig의 CPU와 MIT 필드는 P1에 추가되지 않았다.
+> **상태 (2026-12-14):** D-29로 일부 변경: FaultType 값과 `FaultInfo.count`는 병합되었다(PR #87). MIT 필드, schedinfo FaultInfo의 `timestamp_ns`, flags, `job_gen`/`job_seq`, CbsConfig의 CPU와 MIT 필드는 P1에 추가되지 않았다.
 
 **결정**: protobuf 변경은 필드 추가만 하며 기존 번호는 바꾸지 않는다. **모든 protobuf 변경은 명시적 승인이 필요하다.** 승인되지 않은 항목이 있으면 해당 기능은 계수만 보고하거나 기능을 빼고 구현한다. 번호는 LLD-008에서 최종 확정한다.
 
@@ -733,7 +733,7 @@ P2에서 키를 절대 마감으로 바꿔 **EDF**로 전환하고, 수용식을
 ### D-26. P1 범위: Event-Driven 기본 동작 — P1과 P2 (2026-12-07 및 2026-12-09 프로젝트 리더 결정)
 
 **결정**
-- **P1 = Event-Driven 기본 동작.** (1) 게시된 Event는 정확히 한 Job이 되거나, 거절되고 계수된다. (2) 계약 위반인 마감 미스(DMISS), 예산 초과(BUDGET_EXCEED), MIT 위반은 감지·계수·보고된다. 보고는 태스크의 식별 정보, 노드, 시각과 함께 Pullpiri로 보낸다. 기본 동작은 다음과 같다. L2 태스크는 MIT, 예산, 마감, CPU와 함께 선언된다. 요청은 CPU별로 수락되거나 거절된다. Event 한 건은 Job 한 건이 된다. 세 위반은 감지·계수·보고된다. 샘플이 이를 보여준다.
+- **P1 = Event-Driven 기본 동작.** (1) 게시된 Event는 정확히 한 Job이 되거나, 거절되고 계수된다. (2) 계약 위반인 마감 미스(DMISS), 예산 초과(BUDGET_EXCEED), MIT 위반은 감지·계수되어 Pullpiri에 보고된다. TIMPANI-N에서 TIMPANI-O로 가는 보고는 태스크의 식별 정보, 노드, 시각을 싣는다. TIMPANI-O에서 Pullpiri로 가는 보고는 워크로드, 노드, 태스크, 폴트 유형, 계수를 싣고, P1에서는 시각 필드가 없다(D-29). 기본 동작은 다음과 같다. L2 태스크는 MIT, 예산, 마감, CPU와 함께 선언된다. 요청은 CPU별로 수락되거나 거절된다. Event 한 건은 Job 한 건이 된다. 세 위반은 감지·계수·보고된다. 샘플이 이를 보여준다.
 - **P2 = 감지와 보고를 넘는 모든 것.** 원인 분류(미스 상세, MIT_RELATED 같은 flags), 반응과 복구, 시간 격리 보장, 진단(Job 기록, Job 로그, 트레이스 채널, 히스토그램), 측정을 동반한 정량 상한.
 - **한 항목의 판정 기준:** 이것이 없으면 기본 동작이 실패하거나 관측할 수 없게 되는가? 그렇다면 P1이고, 아니면 P2다.
 - **`P1*`**는 P1에 기본 부분이 있고 P2에 나머지 부분(상한, 측정, 진단 출력)이 있는 항목을 표시한다. 각 `P1*` 요구사항의 분할 기준은 SRS-008 §1.6에 있다.
@@ -766,8 +766,9 @@ P2에서 키를 절대 마감으로 바꿔 **EDF**로 전환하고, 수용식을
 **결정**
 - P1의 protobuf 변경은 FaultType 값 `BUDGET_EXCEED`와 `MIT_VIOLATION`, 그리고 필드 `FaultInfo.count`(node_control 필드 10, schedinfo 필드 7)뿐이다. P1에서는 그 밖을 추가하지 않는다.
 - 추가하지 않음: `TaskInfo.min_inter_arrival_us`, `CbsConfig`의 MIT 또는 CPU 필드, FaultInfo의 `flags`, `job_seq`와 `job_gen`, schedinfo FaultInfo의 `timestamp_ns`(필드 6은 비워 둔다).
-- 따라서 P1에서 L2 source의 MIT는 태스크의 `period`다(그러면 $T_s \le MIT$가 구성상 성립하고, 남는 검사는 $D \le MIT$다). CBS 엔트리의 CPU는 테이블의 파티션 cpuset에서 얻는다. 폴트 보고의 시각은 node_control FaultInfo에 이미 있는 `timestamp_ns`다(열린 PR #104가 채운다).
+- 따라서 P1에서 L2 source의 MIT는 태스크의 `period`다(그러면 $T_s \le MIT$가 구성상 성립하고, 남는 검사는 $D \le MIT$다). CBS 엔트리의 CPU는 테이블의 파티션 cpuset에서 얻는다. 폴트 보고의 시각은 node_control FaultInfo에 이미 있는 `timestamp_ns`다(열린 PR #104가 채운다). PR #104가 들어가면 이 시각은 TIMPANI-O에 도달하며, TIMPANI-O는 이를 자신의 로그에 기록한다(`node_time_ns`). develop_1.0에서는 이 필드를 채우지도 기록하지도 않는다. TIMPANI-O에서 Pullpiri로 가는 보고에는 P1에서 시각 필드가 없다.
 - 미결: 전용 MIT 입력 필드. protobuf 승인이 필요하며, 프로젝트 리더가 다르게 정하지 않는 한 P2다.
+- 미결: 폴트 시각이 Pullpiri에 도달하도록 하는 schedinfo FaultInfo의 시각 필드. protobuf 승인이 필요하며, 프로젝트 리더가 다르게 정하지 않는 한 P2다.
 - 이것은 D-05의 MIT 원천과 D-11의 필드 목록을 바꾼다.
 
 **결과**: 상태: protobuf 변경은 병합됨 (PR #87).

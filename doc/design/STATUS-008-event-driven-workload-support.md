@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # STATUS-008: Event-Driven Workload Support — P1 Implementation and Verification Status
 
 **Date:** 2026-12-14
-**Status:** Living record, v1
+**Status:** Living record, v1.1
 **Author:** Human + AI
 **Parent documents:** [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-008](SRS-008-event-driven-workload-support.md), [DDR-008](DDR-008-event-driven-workload-support.md)
 
@@ -20,8 +20,8 @@ SPDX-License-Identifier: MIT
 ## Summary
 
 - Phases in SRS-008: P1 57, `P1*` 34, P2 27, withdrawn 4 (122 IDs).
-- State of the 122 IDs: Merged 57, Partly 36, Not built 15, Not checked 6, PR #104 3, PR #105 1, n/a (withdrawn) 4. The Note of each Partly row says what is missing.
-- Open P1 gaps (detail in section 4): there is no CPU affinity check; a lone CBS task over budget is throttled at most once per wake-up (#84, AC-008-03); the per-workload DMISS gate, late binding and fault identity are in open PR #104; the FCW sample on the Event API is in open PR #105. The admission formula, the `DETECTED_LATE` and `LATE_COMPLETION` flags and the trace records are P2 (SRS-008 section 1.6; REQ-008 section 5.1 for `LATE_COMPLETION`), so they are not listed as P1 gaps.
+- State of the 122 IDs: Merged 60, Partly 32, Not built 15, Not checked 6, PR #104 4, PR #105 1, n/a (withdrawn) 4. The Note of each Partly row says what is missing.
+- Open P1 gaps (detail in section 4): there is no CPU affinity check; the previous Event object is not closed at daemon start (FR-N-029, AC-008-15); a lone CBS task over budget is throttled at most once per wake-up (#84, AC-008-03); the per-workload DMISS gate, late binding and fault identity are in open PR #104; the FCW sample on the Event API is in open PR #105. The admission formula, the fault time in the report to Pullpiri (DDR-008 D-29), the Job record, the `DETECTED_LATE` and `LATE_COMPLETION` flags and the trace records are P2 (SRS-008 section 1.6; REQ-008 section 5.1 for the Job record and `LATE_COMPLETION`), so they are not listed as P1 gaps.
 - Known issues: #84 (a lone CBS task over budget is throttled at most once per wake-up), #86 (TT runnable count leak), #88 (TT job stalled behind a CBS task, seen in T-2).
 
 ---
@@ -71,10 +71,10 @@ Not shown on any target: the per-workload DMISS gate refusing a second report; N
 | FR-O-010 | P1 | Merged | timpani-o/src/schedinfo_service.cpp, timpani-o/src/global_scheduler.cpp | T-4, T-5 | Runtime maps to the CBS budget; deadline defaults to the period. |
 | FR-O-011 | P1 | Merged | timpani-o/src/global_scheduler.cpp, timpani-o/src/global_scheduler.h | - | Per-CPU utilisation check is in code; no target run names it. |
 | FR-O-012 | P2 | Not built | - | - | No window-maximum or B_tt function. |
-| FR-O-013 | P1* | Partly | timpani-o/src/schedinfo_service.cpp (PR #104) | - | The D <= MIT check is in PR #104; the admission formula and DEADLINE_INFEASIBLE are P2 and not built. |
+| FR-O-013 | P1* | PR #104 | timpani-o/src/schedinfo_service.cpp (PR #104) | - | The D <= MIT check is in open PR #104. The admission formula and DEADLINE_INFEASIBLE (P2) are not built. |
 | FR-O-014 | P1 | Partly | timpani-o/src/global_scheduler.cpp, timpani-o/src/global_scheduler.h (limit in PR #104) | - | Worst-fit placement with a per-CPU check; the limit of 16 L2 tasks per CPU is in PR #104. |
 | FR-O-015 | P1 | Partly | timpani-o/src/global_scheduler.cpp, timpani-o/src/phase0_runtime.cpp | - | Hyperperiod is taken from TT periods only; the table value was not read on a target. |
-| FR-O-016 | P1* | Partly | timpani-o/src/global_scheduler.cpp, timpani-o/proto/node_control.proto | - | Every layer is set to TIME_TRIGGERED; CbsConfig has no MIT or CPU field. |
+| FR-O-016 | P1* | Merged | timpani-o/src/global_scheduler.cpp, timpani-o/proto/node_control.proto | - | L2 entries are published in `CbsConfig` with budget, period, deadline and `current_limit`. The separate EVENT_DRIVEN layer and the MIT and CPU fields (P2) are not built; every layer is TIME_TRIGGERED. The table values were not read on a target. |
 | FR-O-017 | P2 | Not built | - | - | Whether an L2-only change starts a new generation is not traced. |
 | FR-O-018 | P2 | Not built | - | - | Publish step for L2 changes was not traced. |
 | FR-O-020 | P1 | Merged | timpani-o/src/fault_type_map.h, timpani-o/src/orchestrator_service.cpp | T-1, T-5 | Explicit fault type map; UNKNOWN is the default. |
@@ -93,7 +93,7 @@ Not shown on any target: the per-workload DMISS gate refusing a second report; N
 | FR-N-006 | P2 | Not checked | - | - | Not checked in the timer master or table apply path. |
 | FR-N-025 | P2 | Not checked | - | - | Not checked. |
 | FR-N-007 | P1 | Merged | timpani-n/src/task_registry.h, timpani-n/test/test_task_registry.cpp | - | Task identity from /proc comm and TID; unit tests only. |
-| FR-N-029 | P1* | Partly | timpani-n/src/evt_shm_owner.cpp, sample-apps/src/timpani_evt_shm_proto.h | T-1 | Activation and closing are built; DETECTED_LATE (P2) is not built. |
+| FR-N-029 | P1* | Partly | timpani-n/src/evt_shm_owner.cpp, sample-apps/src/timpani_evt_shm_proto.h | T-1 | Activation, closing on removal and STOP, and the generation check are built. Not built (P1): the start-up handling of the previous object; at daemon start the old `/timpani_evt` object is unlinked without invalidation, closing sweep or wake-up (HLD-008 and LLD-008, differences tables). DETECTED_LATE (P2) is not built. |
 | FR-N-033 | P1 | Not built | - | - | No CPU affinity check in either tree. |
 | FR-N-010 | P1 | Merged | timpani-n/src/replenisher.h, timpani-n/src/replenish_kicker.cpp | - | Replenisher runs at SCHED_FIFO priority 98; no target run names it. |
 | FR-N-011 | P1 | Partly | timpani-n/src/replenisher.h, timpani-n/src/timer_master.cpp | - | Priority 98 for the replenisher and 99 for the timer master; the no-heap and no-I/O rule is not checked. |
@@ -102,16 +102,16 @@ Not shown on any target: the per-workload DMISS gate refusing a second report; N
 | FR-N-012 | P1* | Partly | timpani-n/src/evt_fault_poller.cpp, timpani-n/src/dmiss_report_gate.h (PR #104) | T-1, T-5 | One DMISS report per device in T-5 (run on `6d81e41`, which includes open PR #104); the per-workload gate is in PR #104 and its refusal of a second report is not shown on a target. |
 | FR-N-013 | P1 | Merged | timpani-n/src/bpf/timpani.bpf.c, timpani-n/test/test_fault_monitor.cpp | T-5 | BUDGET_EXCEED is emitted once per throttle episode; delivery is shown (T-5). |
 | FR-N-014 | P1 | Merged | timpani-n/src/evt_fault_poller.cpp, sample-apps/src/timpani_evt_shm.h | T-1 | MIT violations are counted per window and reported. |
-| FR-N-031 | P1* | Partly | timpani-n/src/evt_fault_poller.cpp, timpani-n/src/fault_identity.h (PR #104) | T-1, T-3, T-5 | Count path is built; fault identity is in PR #104; detail path and drop count are not built. |
+| FR-N-031 | P1* | Merged | timpani-n/src/evt_fault_poller.cpp, timpani-n/src/evt_fault_poller.h | T-1, T-3, T-5 | The count path and the current-registration rule are built. The detail path, its drop count and the flags (P2) are not built. Fault identity is FR-N-015 (PR #104). |
 | FR-N-032 | P1 | Partly | timpani-n/src/main.cpp | T-4 | Replenisher and Event runtime start independently of the table; full independence not traced. |
-| FR-N-015 | P1 | Partly | timpani-n/src/main.cpp, timpani-n/src/fault_identity.h (PR #104) | T-3 | Task identity is set on develop_1.0; node identity and time come with PR #104. |
+| FR-N-015 | P1 | Partly | timpani-n/src/main.cpp, timpani-n/src/fault_identity.h (PR #104) | T-3 | Task identity is set on develop_1.0; node identity and time come with PR #104. The time is in the report from TIMPANI-N to TIMPANI-O only; the report to Pullpiri has no time field (DDR-008 D-29). |
 | FR-N-020 | P1* | Merged | sample-apps/src/timpani_evt_shm.h | T-1, T-5 | Per-source DMISS and MIT violation counters are in the slot; BUDGET_EXCEED is reported with a count. Budget use per execution interval (P2) is not built. |
 | FR-N-021 | P2 | Partly | sample-apps/src/timpani_evt_shm.h | - | Only the worst response time value exists; no histogram. |
 | FR-N-022 | P2 | Not built | - | - | No trace channel. |
 | FR-N-023 | P2 | Not checked | - | - | NodeStatus exists in timpani-o; L2 summary content not checked. |
 | FR-N-024 | P2 | Partly | timpani-n/src/timer_master.cpp | - | Jitter statistics go to stdout; no trace output. |
 | FR-N-026 | P1* | Merged | sample-apps/src/timpani_evt_shm.h | T-1 | Cumulative counters are kept; the periodic snapshot on a trace channel (P2) is not built. |
-| FR-N-030 | P1* | Partly | sample-apps/src/timpani_evt_shm.h, timpani-n/src/evt_shm_owner.h | T-1 | Counters and reference values are kept; the pending clamp is not found. |
+| FR-N-030 | P1* | Merged | sample-apps/src/timpani_evt_shm.h, timpani-n/src/evt_shm_owner.h | T-1 | Counters and reference values are kept. The reader-side clamp of `pending` (FR-N-030(d)) is not found; it is not in the P1 part of SRS-008 section 1.6. |
 
 ### 2.4 BPF scheduler (FR-B)
 
@@ -163,7 +163,7 @@ Not shown on any target: the per-workload DMISS gate refusing a second report; N
 | IF-PO-002 | P2 | Not built | - | - | No time class field in TaskInfo. |
 | IF-PO-003 | P2 | Not built | - | - | Response has a status only; reasons are in the log (T-3). |
 | IF-PO-004 | P1 | Merged | timpani-o/proto/schedinfo.proto, timpani-o/proto/node_control.proto | T-1, T-5 | Fault type values are in both protos. |
-| IF-PO-005 | P1* | Partly | timpani-o/proto/schedinfo.proto, timpani-o/proto/node_control.proto | T-3 | `count` is merged; `timestamp_ns` is filled only with PR #104; no flags. |
+| IF-PO-005 | P1* | Merged | timpani-o/proto/schedinfo.proto | T-3 | `count` is merged (field 7). The schedinfo FaultInfo has no `timestamp_ns` and no flags (P2, DDR-008 D-29), so the fault time does not reach Pullpiri in P1. |
 | IF-PO-006 | P1 | Merged | timpani-o/proto/schedinfo.proto | - | Existing fields kept. |
 | IF-ON-001 | P2 | Not built | - | - | All layers are TIME_TRIGGERED; EVENT_DRIVEN appears only in a Phase 0 test. |
 | IF-ON-002 | P2 | Not built | - | - | CbsConfig has no MIT field; `period_us` is used as MIT. |
@@ -187,7 +187,7 @@ Not shown on any target: the per-workload DMISS gate refusing a second report; N
 | TMG-001 | P2 | Partly | timpani-n/src/bpf/timpani.bpf.c | - | Promotion path exists; no execution-interval histogram. |
 | TMG-002 | P2 | Not built | - | - | No execution-interval records or B_tt comparison. |
 | TMG-003 | P1* | Merged | timpani-n/src/replenisher.cpp, timpani-n/src/bpf/timpani.bpf.c | - | Promotion statistics are kept; the 100 us bound is not measured. |
-| TMG-004 | P1* | Merged | timpani-n/src/fault_monitor.h, timpani-n/src/main.cpp | T-5 | One BUDGET_EXCEED per episode is delivered; the overrun bound is not measured. |
+| TMG-004 | P1* | Partly | timpani-n/src/fault_monitor.h, timpani-n/src/main.cpp | T-5 | One BUDGET_EXCEED per episode is delivered (T-5). The throttling has the lone-task gap of FR-B-013 (issue #84). The overrun bound (P2) is not measured. |
 | TMG-005 | withdrawn | n/a | - | - | Withdrawn. |
 | TMG-006 | P1* | Merged | timpani-n/src/fault_monitor.cpp, timpani-n/src/main.cpp | T-5 | Fault path to TIMPANI-O; latency not measured. |
 | TMG-007 | P1* | PR #104 | timpani-n/src/late_binding.h (PR #104), timpani-n/src/main.cpp | T-3 | Late binding is in PR #104; T-3 measured 0.21 to 0.33 s after the last start. |
@@ -196,9 +196,9 @@ Not shown on any target: the per-workload DMISS gate refusing a second report; N
 | TMG-010 | P2 | Partly | timpani-n/src/bpf/schedstat.bpf.c | - | Only a generic scheduler statistics probe exists; no L2 CPU residency check. |
 | TMG-011 | P2 | Not checked | - | - | Not checked. |
 | TMG-012 | P1 | Merged | timpani-n/src/fault_monitor.h, timpani-n/src/fault_monitor.cpp | T-5 | BUDGET_EXCEED once per episode; other faults are always reported. No runaway rate test. |
-| TMG-013 | P1* | Merged | timpani-n/src/replenish_kicker.h, timpani-n/tests/test_replenish_kicker.cpp | - | Kick after removal is built; run-time add and remove is not shown on a target. |
+| TMG-013 | P1* | Partly | timpani-n/src/replenish_kicker.h, timpani-n/tests/test_replenish_kicker.cpp | - | Kick after removal is built; run-time add and remove is not shown on a target. Clearing of the CBS state on removal is FR-N-005 (not traced). |
 | TMG-014 | P1* | Merged | timpani-n/src/deadline_monitor.h, timpani-n/src/deadline_monitor.cpp | T-1 | Scan period is 1 ms; the 2 ms bound is not measured. |
-| TMG-015 | P1* | Partly | timpani-n/src/evt_fault_poller.h, timpani-n/src/dmiss_report_gate.h (PR #104) | T-1, T-5 | One DMISS report is sent; the gate that refuses a second report is in PR #104; latency not measured. |
+| TMG-015 | P1* | Merged | timpani-n/src/evt_fault_poller.h | T-1, T-5 | A DMISS report reaches TIMPANI-O. The 200 ms bound (P2) is not measured. The once-per-workload gate is FR-N-012 (PR #104). |
 | TMG-016 | P1* | Merged | sample-apps/src/libtimpani_evt.c | - | Arrival time is taken at post; no quantitative run. |
 
 ### 2.8 Non-functional (NFR)
@@ -219,23 +219,23 @@ Not shown on any target: the per-workload DMISS gate refusing a second report; N
 
 | ID | Phase | P1 part shown | By |
 |:--|:--|:--|:--|
-| AC-008-01 | P1* | Yes for the 1:1 and rejection counts (evttask); the standard path shown as a task alone. The 100,000-post run is P2. | T-1, T-4 |
+| AC-008-01 | P1* | Yes for the P1 part, on the Event states and the slot counters (evttask): each accepted Event ends once and the rejection counts match. The standard path is shown as a task alone. The Job record count and the 100,000-post run are P2. | T-1, T-4 |
 | AC-008-02 | P2 | No. Time-isolation guarantee. | not shown |
 | AC-008-03 | P1* | Partly: throttle and CARRYOVER are built; a lone CBS task is throttled at most once per wake-up (issue #84). | unit tests |
 | AC-008-04 | P1* | Partly: one DMISS report per device in T-5 (run on `6d81e41`, which includes open PR #104); the refusal of a second report is not shown. | T-1, T-5 |
 | AC-008-05 | P2 | No. Quantitative latency. | not shown |
 | AC-008-06 | P1* | Per-CPU queues exist; no run check shows that a task stays on its assigned CPU. | not shown |
-| AC-008-07 | P1* | Partly: MIT count and report shown; MIT_RELATED is not built (P2). | T-1 |
+| AC-008-07 | P1* | Yes for the P1 part: the MIT count and the report are shown. MIT_RELATED (P2) is not built. | T-1 |
 | AC-008-08 | P1* | Partly: per-CPU bound on develop_1.0; the period and D <= period checks, NO_CPU and NON_HARMONIC are in PR #104; the formula (P2) is not built. | T-3 |
 | AC-008-09 | P1* | Not shown: run-time add and remove without restart is not in T-1 to T-5. | not shown |
 | AC-008-10 | P1* | Partly: late binding is in PR #104; T-3 shows 0.21 to 0.33 s after the last start. | T-3 |
 | AC-008-11 | P1 | Yes: fault type mapping and once-per-episode BUDGET_EXCEED are in code; the mock Pullpiri log is not checked. | T-1, T-5 |
 | AC-008-12 | P1 | Yes for TIMPANI-O, TIMPANI-N and BPF (grep review); libttsched not checked. | not shown (grep review only) |
-| AC-008-13 | P1 | Not shown on a target; unit tests exist. | unit tests |
-| AC-008-14 | P1* | Partly: once-per-Job count shown (T-1); DETECTED_LATE and LATE_COMPLETION (P2 flags) are not built. | T-1 |
-| AC-008-15 | P1 | Unit tests exist; the injection run is not shown. | unit tests |
+| AC-008-13 | P1* | Not shown on a target; unit tests exist. The two Job records with $t_{begin}$ and $t_{end}$ are P2. | unit tests |
+| AC-008-14 | P1* | Partly: the once-per-Job count is shown (T-1); the race between detection and completion and the late-collection case are not shown on a target (unit tests exist). DETECTED_LATE and LATE_COMPLETION (P2 flags) are not built. | T-1, unit tests |
+| AC-008-15 | P1 | Unit tests exist; the injection run is not shown. The restart case depends on the start-up handling of FR-N-029, which is not built. | unit tests |
 | AC-008-16 | P1* | Not shown: rejection of a second L2 task depends on PR #104; isolation not measured. | not shown |
-| AC-008-17 | P1* | Partly: a task alone without TT is placed and run on its table CPU (T-4); the bounds are not shown. | T-4 |
+| AC-008-17 | P1* | Partly: an event-driven task alone without TT is placed, registered and run on its table CPU (T-4); the Event counters of that run (first Event accepted and ended) are not cited. The Job record of (a) and the bounds of (b) to (d) are P2. | T-4 |
 | AC-008-18 | P2 | Not shown. | not shown |
 | AC-008-19 | P1* | Not built: no cpuset or affinity error path in the code. | not shown |
 
@@ -247,15 +247,15 @@ The rows below are the P1 or `P1*` rows whose P1 part is not Merged.
 
 ### In an open PR
 
-- PR #104: FR-O-003 (L2 parameter checks), FR-O-004 (NO_CPU, NON_HARMONIC), FR-O-005 (a failed update keeps the stored workload), FR-O-013 (D <= MIT check), FR-O-014 (limit of 16 L2 tasks per CPU), FR-N-003 and TMG-007 (late binding), FR-N-012 and TMG-015 (per-workload DMISS gate), FR-N-015 and FR-N-031 (fault identity), IF-PO-005 and IF-ON-004 (`timestamp_ns`).
+- PR #104: FR-O-003 (L2 parameter checks), FR-O-004 (NO_CPU, NON_HARMONIC), FR-O-005 (a failed update keeps the stored workload), FR-O-013 (D <= MIT check), FR-O-014 (limit of 16 L2 tasks per CPU), FR-N-003 and TMG-007 (late binding), FR-N-012 (per-workload DMISS gate), FR-N-015 (fault identity: node and time in the report to TIMPANI-O), IF-ON-004 (`timestamp_ns` filled).
 - PR #105: FR-L-006 (FCW sample on the Event API; no write or send in RT threads; `libtimpani_rt` reduced to a TT adapter).
 
 ### Not built or partly built in develop_1.0
 
-- Lifecycle and detection: FR-N-005 (CBS state clearing on removal not traced); FR-N-028 (the four-way MISSED check not traced end to end); FR-N-029 (P1 part Partly; DETECTED_LATE is P2); FR-N-033 (CPU affinity check not built); FR-N-032 (independence not traced).
-- Counters: FR-N-030 (pending clamp not found; whether it belongs to the P1 part is not decided); IF-V-003 (time source not checked).
-- BPF scheduling: FR-B-010 (global queue fallback); FR-B-013 (lone CBS task, issue #84); FR-B-023 (drop counter not read).
-- Other: FR-L-004 (wait and done paths not checked); FR-O-015 and FR-O-016 (table values not read on a target); FR-N-011 (priority and no-heap rule); FR-L-003 (only connected names used is not traced); IF-L-002 (case mapping not checked); NFR-001, NFR-002, NFR-005 (not checked), NFR-006, NFR-007.
+- Lifecycle and detection: FR-N-005 and TMG-013 (CBS state clearing on removal not traced; run-time add and remove not shown on a target); FR-N-028 (the four-way MISSED check not traced end to end); FR-N-029 (the start-up handling of the previous Event object is not built: the old object is unlinked without invalidation, closing sweep or wake-up; this is the restart case of AC-008-15); FR-N-033 (CPU affinity check not built); FR-N-032 (independence not traced).
+- Counters: IF-V-003 (time source not checked).
+- BPF scheduling: FR-B-010 (global queue fallback); FR-B-013 and TMG-004 (lone CBS task, issue #84); FR-B-023 (drop counter not read).
+- Other: FR-L-004 (wait and done paths not checked); FR-O-015 (table value not read on a target); FR-N-011 (priority and no-heap rule); FR-L-003 (only connected names used is not traced); IF-L-002 (case mapping not checked); NFR-001, NFR-002, NFR-005 (not checked), NFR-006, NFR-007.
 
 ### Known issues
 
@@ -270,3 +270,4 @@ The rows below are the P1 or `P1*` rows whose P1 part is not Merged.
 | Version | Date | Change |
 |:--|:--|:--|
 | v1 | 2026-12-14 | First version. State of each SRS-008 ID from code reading and the target runs T-1 to T-5; acceptance criteria state; open P1 items. |
+| v1.1 | 2026-12-15 | Review of PR #106. The fault time reaches TIMPANI-O only (FR-N-015, IF-PO-005; DDR-008 D-29). The Job record is P2 (AC-008-01, AC-008-13, AC-008-14, AC-008-17). The start-up handling of the previous Event object is an open P1 item (FR-N-029, AC-008-15). States of `P1*` rows follow their P1 part (FR-O-013, FR-O-016, FR-N-030, FR-N-031, IF-PO-005, TMG-004, TMG-013, TMG-015). |
