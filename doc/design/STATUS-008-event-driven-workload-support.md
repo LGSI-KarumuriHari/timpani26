@@ -111,7 +111,7 @@ Not shown on any target: the per-workload DMISS gate refusing a second report; N
 | FR-N-023 | P2 | Not checked | - | - | NodeStatus exists in timpani-o; L2 summary content not checked. |
 | FR-N-024 | P2 | Partly | timpani-n/src/timer_master.cpp | - | Jitter statistics go to stdout; no trace output. |
 | FR-N-026 | P1* | Merged | sample-apps/src/timpani_evt_shm.h | T-1 | Cumulative counters are kept; the periodic snapshot on a trace channel (P2) is not built. |
-| FR-N-030 | P1* | Merged | sample-apps/src/timpani_evt_shm.h, timpani-n/src/evt_shm_owner.h | T-1 | Counters and reference values are kept. The reader-side clamp of `pending` (FR-N-030(d)) is not found; it is not in the P1 part of SRS-008 section 1.6. |
+| FR-N-030 | P1* | Merged | sample-apps/src/timpani_evt_shm.h, timpani-n/src/evt_shm_owner.h | T-1 | Counters and reference values are kept. The reader-side clamp of `pending` (FR-N-030(d)) is not found; it is P2 (SRS-008 section 1.6). |
 
 ### 2.4 BPF scheduler (FR-B)
 

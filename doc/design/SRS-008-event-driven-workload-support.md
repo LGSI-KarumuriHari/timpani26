@@ -109,7 +109,7 @@ REQ-008, SRS-000, DDR-001~007/011/012, P1 contract amendment agreement (`P1-008-
 | FR-N-026 | Cumulative counters per Event source are kept without loss. | The periodic snapshot on the trace channel. |
 | FR-N-027 | The scan thread detects an elapsed absolute deadline without waiting for completion, marks MISSED once per Job and counts it. | Detection latency bound (TMG-014), the THROTTLED and NOT_STARTED flags, and the miss detail record. |
 | FR-N-029 | Activation, closing, generation check, start-up handling of the Event object, and the recorded limit while the daemon is absent. | Detection of worker termination, and the `DETECTED_LATE` record after a daemon restart. |
-| FR-N-030 | Event source counters and their reference values are always kept. | resp_max_ns and the execution-interval counters as diagnostic figures. |
+| FR-N-030 | Event source counters and their reference values are always kept. | resp_max_ns and the execution-interval counters as diagnostic figures; the reader-side clamp of `pending` to 0 (item (d)). |
 | FR-N-031 | The count path (no loss) and the current-registration rule. | The detail path, its drop count, and flags. |
 | FR-B-003 | A voluntary sleep closes the execution interval; a preemption does not. | The t_sleep record for the trace. |
 | FR-B-012 | The actual execution time of each interval is charged to the budget. | Sub-microsecond carry precision and the overrun bound (TMG-004). |

@@ -111,7 +111,7 @@ SPDX-License-Identifier: MIT
 | FR-N-023 | P2 | 미확인 | - | - | NodeStatus는 timpani-o에 있다; L2 요약 내용은 확인하지 않았다. |
 | FR-N-024 | P2 | 일부 | timpani-n/src/timer_master.cpp | - | jitter 통계는 stdout으로 나간다; trace 출력은 없다. |
 | FR-N-026 | P1* | 병합됨 | sample-apps/src/timpani_evt_shm.h | T-1 | 누적 카운터는 유지된다; trace 채널의 주기 스냅샷(P2)은 미구현이다. |
-| FR-N-030 | P1* | 병합됨 | sample-apps/src/timpani_evt_shm.h, timpani-n/src/evt_shm_owner.h | T-1 | 카운터와 기준값은 유지된다. 읽는 쪽의 `pending` clamp (FR-N-030(d))는 찾지 못했다; 이는 SRS-008 1.6절의 P1 부분에 없다. |
+| FR-N-030 | P1* | 병합됨 | sample-apps/src/timpani_evt_shm.h, timpani-n/src/evt_shm_owner.h | T-1 | 카운터와 기준값은 유지된다. 읽는 쪽의 `pending` clamp (FR-N-030(d))는 찾지 못했다; 이는 P2이다 (SRS-008 1.6절). |
 
 ### 2.4 BPF 스케줄러 (FR-B)
 
