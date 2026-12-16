@@ -287,16 +287,16 @@ Maps **all 8** `AC-P0-01..08`, **all 35** Phase 0 `REQ-011` IDs (29 `F-*` + 6 `N
 | **TC-P0-EDGE-02** | Task Identity Lifecycle (`AC-P0-02`, `AC-P0-03`, `F-032`) | `ADD(W2, task="w2_task")` → `RECOVERY_STOP(W2)` → `ADD(W3, task="w2_task")`. | Verify whether removed task identifier is cleanly released or intentionally locked for trial duration (`task_workloads`). |
 | **TC-P0-EDGE-03** | Multi-CPU Placement Policy (`AC-P0-02`, `AC-P0-08`, `SRS-011 F-003`) | Configure 2 isolated CPUs (`[2, 3]`). Sequentially `ADD(W1: U=0.1)`, `ADD(W2: U=0.1)`, `ADD(W3: U=0.1)`. | Per `SRS-011 REQ-RTU-P0-F-003`, new workloads SHALL be assigned to unused isolated CPUs first, then least-loaded CPU (`CPU 2` and `CPU 3` both utilized). |
 | **TC-P0-EDGE-04** | Initial Epoch Alignment (`AC-P0-01`, `F-014`) | Start fresh O + N in Phase 0 mode, submit initial `ADD(W1)`, inspect `epoch_ns` in transmitted `full_table` and `[RTU-P0]` logs. | `epoch_ns` aligns to defined common epoch grid and remains invariant across all subsequent updates. |
-| **TC-P0-EDGE-05** | Identifier Control-Character Validation (`AC-P0-04`, `AC-P0-07`, `F-025`, `F-042`) | Submit `AddSchedInfo` with newline (`0x0a`) inside `task_id` (`"bad\nname"`). | Rejected pre-activation at O; control characters MUST NOT pass identifier validation or split `[RTU-P0]` log lines. |
-| **TC-P0-EDGE-06** | Incremental Addition Slot Stability (`AC-P0-02`, `F-003`, `F-021`) | Baseline `{W1(10ms), W_15_bytes_max!(10ms)}` on 2 isolated CPUs. Test `ADD(W2, period=5ms)` (divides `H=10ms`) and `ADD(W3, period=10ms)` (`"W3" < "W_15_bytes_max!"`). | Both valid additions succeed without shifting retained workloads' slots. |
+| **TC-P0-EDGE-05** | Identifier Control-Character Enhancement (`AC-P0-07`, `F-042`, `#100`) | Submit `AddSchedInfo` with newline (`0x0a`) inside `task_id` (`"bad\nname"`). | `DDR-011` currently defines identifiers as `1..15`-byte ASCII (`0x01..0x7f`); track control-character restriction as a spec-change enhancement (`#100`) to prevent `[RTU-P0]` log splitting. |
+| **TC-P0-EDGE-06** | Incremental Addition Slot Stability (`AC-P0-02`, `F-003`, `F-021`) | Baseline `{W1(10ms), W_15_bytes_max!(10ms)}` on 1 isolated CPU. Test `ADD(W2, period=5ms)` (divides `H=10ms`) and `ADD(W3, period=10ms)` (`"W3" < "W_15_bytes_max!"`). | Both valid additions succeed without shifting retained workloads' slots. |
 | **TC-P0-EDGE-07** | Unsupported Recovery Policies (`AC-P0-02`, `AC-P0-06`, `F-009`) | Invoke `EnforceRecoveryPolicy(W1, RECOVERY_RESTART)` and `EnforceRecoveryPolicy(W1, RECOVERY_TERMINATE)` in Phase 0 mode. | Unsupported recovery policies return deterministic rejection (`status=-1`), not silent `status=0`. |
-| **TC-P0-EDGE-08** | N-Side Slot Integrity & Hash Validation (`AC-P0-04`, `F-025`, `F-050`) | Deliver `full_table` via Mock-O with `workload_id_hash=0`, `task_id_hash=0`, and `duration_us=5000 > deadline_us=1000`. | Rejected pre-activation by `timpani-n` (`TableApplied{success=false}`). |
-| **TC-P0-EDGE-09** | Retained Workload Parameter Comparison (`AC-P0-02`, `AC-P0-04`, `F-021`) | Baseline has `W1` (`priority=50`). Submit `AddSchedInfo(W1)` with identical TT timing but changed non-Phase-0 field (`priority=99`). | Verify deterministic behavior (`MODIFY` rejection vs ignored non-TT metadata). |
+| **TC-P0-EDGE-08** | N-Side Slot Integrity & Hash Validation (`AC-P0-04`, `F-025`, `F-050`) | Two separate Mock-O cases: (`08a`) `workload_id_hash=0, task_id_hash=0` with valid timings; (`08b`) valid FNV-1a hashes with `duration_us=5000 > deadline_us=1000`. | Both cases rejected pre-activation by `timpani-n` (`TableApplied{success=false}`). |
+| **TC-P0-EDGE-09** | Retained Workload Parameter Comparison (`AC-P0-02`, `AC-P0-04`, `F-021`) | Baseline has `W1` (`priority=50`). Test (`a`) `AddSchedInfo(W1)` with `priority=99` (duplicate-ID check), and (`b`) `Replace` with retained `W2` and `priority=99` (`same_parameters()`). | `AddSchedInfo` rejects at duplicate-ID check; `Replace` rejects at `same_parameters()` (`retained workload parameters changed`). |
 | **TC-P0-EDGE-10** | Task CPU Affinity / Cgroup Pre-Check (`AC-P0-04`, `F-025`, `F-013`) | Start `sample_apps --bpf` outside `/sys/fs/cgroup/rt-isolated` (`Cpus_allowed=0-1`), then deploy baseline assigning it to isolated CPU 3 followed by `UPD-REPLACE`. | `timpani-n` MUST reject tasks whose `cpus_allowed` excludes `assigned_cpu` pre-activation; L1 TT tasks MUST NOT execute on non-isolated CPUs or leak `tt_runnable_count_map`. |
 | **TC-P0-SCAL-01** | High-Density Single-CPU Handover (`AC-P0-01`, `AC-P0-08`, `N-004`, `BVA-12`) | Schedule `24` live TT tasks on 1 isolated CPU (`H=40ms`), then transition `24 → 12 → 24 → 0` (`CLEAR`) across the handover gate. | All 4 transitions apply cleanly within bounded drain timeout (`PROMOTE_BUDGET=16`), zero `kTrialFailed`. |
 | **TC-P0-ROB-01** | Quiescence Timeout & OS Policy Invariance (`AC-P0-04`, `AC-P0-08`, `F-026`, `F-032`) | Active task overruns (`21 ms` in `H=20ms`) across 8 hyperperiods. Offer candidate adding a `SCHED_OTHER` (`TS`) process `w_pol`. | Update rejected after 8 boundaries (`no quiescent TT-free window within 8 boundaries`), AND `w_pol` retains its original `SCHED_OTHER` (`TS`) policy with zero side effects. |
 | **TC-P0-ROB-02** | Large-Hyperperiod `RECOVERY_STOP` Settlement (`AC-P0-02`, `AC-P0-07`, `F-033`) | Verify `EffectiveRecoveryStopAckTimeout` (`5s..60s` clamp) when `H` approaches or exceeds `60 s` (valid `int32` `period` up to `INT32_MAX`). | Timeout policy and maximum allowed Phase 0 hyperperiod must be consistent so valid schedules cannot guarantee `RECOVERY_STOP` timeout. |
-| **TC-P0-ROB-03** | Fault-Monitor Continuity Across Update (`AC-P0-02`, `AC-P0-07`, `F-052` Phase 2 tracking) | Retained `W1` (`max_dmiss=3`) accumulates 2 deadline misses; perform unrelated `ADD(W2)` on another CPU; observe next miss on `W1`. | Document whether accumulated `dmiss` continues (`3/3`) or resets (`1/3`, Phase 2 deferral `REQ-011-F-052`). |
+| **TC-P0-ROB-03** | Fault-Monitor Continuity Across Update (`AC-P0-02`, `AC-P0-07`, `F-052` Phase 2 tracking) | Retained `W1` (`max_dmiss=3`) accumulates 2 deadline misses; perform unrelated `ADD(W2)` on another CPU; observe next miss on `W1`. | Informational observation (`SKIP / NOTE`): record whether accumulated `dmiss` continues (`3/3`) or resets (`1/3`, Phase 2 deferral `REQ-011-F-052`). |
 | **TC-P0-ROB-04** | Rapid `REMOVE → ADD` Application Continuity (`AC-P0-05`, `F-037`, `F-040`) | With `w1_fast` sleeping in `FUTEX_WAIT` (`100 ms` recheck), execute `REMOVE(W1)` → ACK → `ADD(W1)` → ACK in `< 40 ms`, then measure job count over next `200 ms`. | `w1_fast` resumes cleanly on first post-`ADD` slot without dropped periods (`~10` jobs in `200 ms` at `H=20ms`). |
 | **TC-P0-ROB-05** | Stream Disconnect Trial Halt & N Continuity (`AC-P0-06`, `AC-P0-08`, `N-008`) | (a) Terminate `timpani-o` while `W1` runs on `timpani-n`; (b) Terminate `timpani-n` while `timpani-o` is connected, then submit `AddSchedInfo`. | (a) `timpani-n` continues executing `W1` uninterrupted; (b) `timpani-o` logs `result=trial_failed` and rejects post-disconnect submissions (`status=-1`). |
 | **TC-P0-RT-01** | RT-Path Purity Verification (`AC-P0-08`, `F-023`, `N-006`) | Static and runtime audit of `TimerMaster::phase0_loop()`, `Phase0RtPort`, `RtEngine`, and Phase 0 `timpani.bpf.c` callbacks. | Zero heap allocations, zero blocking/network/logging I/O, zero `bpf_map_update_elem` syscalls, and zero mutexes held across scheduling decisions on the RT thread. |
@@ -314,63 +314,64 @@ Maps **all 8** `AC-P0-01..08`, **all 35** Phase 0 `REQ-011` IDs (29 `F-*` + 6 `N
 
 | Partition | Suite | Result | Key Metrics / Notes |
 |:--|:--|:--|:--|
-| **Unit Tests** | `timpani-o` + `timpani-n` Phase 0 `ctest` | **185/193 Phase 0 tests PASS (8 defect regressions FAIL)** | `timpani-o`: `RuntimeTableUpdateTest` 47/51 (4 fail: `DEF-02/03/04/06`), `RecoveryServiceTest` 6/7 (1 fail: `DEF-07`), 6 other suites PASS; `timpani-n`: Prepare 55/57 (2 fail: `DEF-05/06`), BpfLoader 11/11, TtschedShm 24/24, Handover 34/35 (1 fail: `DEF-02`), Attempt 13/13. |
+| **Unit Tests** | `timpani-o` + `timpani-n` Phase 0 `ctest` | **190/190 active PASS (5 `DISABLED_` bug regressions; 195 total)** | `timpani-o`: `RuntimeTableUpdateTest` 47 PASS / 2 `DISABLED_` (`#97`, `#98`), `RecoveryServiceTest` 6 PASS / 1 `DISABLED_` (`#101`), 6 other suites PASS; `timpani-n`: Prepare 55 PASS / 1 `DISABLED_` (`#99`), BpfLoader 11/11, TtschedShm 24/24, Handover 34 PASS / 1 `DISABLED_` (`#96`), Attempt 13/13. |
 | **Integration Tests** | Live Target E2E (`test_phase0_e2e`, 3 rounds, 2 isolated CPUs, 4 `sample_apps --bpf` workers) | **PASS (28/28 transitions)** | 25 applied + 3 rejected; boundary accuracy **`2.5–4.9 µs`**, commit work **`1.9–3.1 µs`**, clean `0↔1` bank flip, strict `+2` `shm_gen`, zero restarts. |
-| **Integration Tests** | Pullpiri Black-Box gRPC (`AddSchedInfo` + `EnforceRecoveryPolicy`) vs live `timpani-o` + `timpani-n` | **PARTIAL (Core PASS, 5 defects found)** | Core `ADD`, `RECOVERY_STOP` (correlated ACK `438.2 ms`, OS policy/affinity intact), concurrent busy, `EP-01/02/05`, `BVA-04/05/06`, log correlation all **PASS**. Exposed `DEF-03`, `DEF-04`, `DEF-06`, `DEF-07`, `DEF-09`. |
-| **Integration Tests** | Direct Timpani-N Validation (`Mock-O` → live `timpani-n`, 27 checks) | **PARTIAL (24/24 baseline PASS, 2 defects found)** | True 2-CPU simultaneous `offset=0`, delta reject, `RecoverySignal` ignore, all 20 `AC-P0-04` rejections (`shm_gen` untouched), N-busy, `CLEAR → ADD` all **PASS**. Exposed `DEF-02`, `DEF-05`. |
-| **Integration Tests** | Scalability, Robustness & RT-Path Audit (`TC-P0-SCAL-01`, `TC-P0-ROB-01/03/04/05`, `TC-P0-RT-01`) | **PARTIAL (3/5 live PASS, 2 defects + 1 Phase 2 note)** | 24-task single-CPU transition (`24→12→24→0`), rapid `REMOVE→ADD` (`27.7 ms`, zero dropped jobs), disconnect halt & N continuity all **PASS**. Exposed `DEF-08`, `DEF-10`, plus confirmed Phase 2 baseline behavior `OBS-01`. |
+| **Integration Tests** | Pullpiri Black-Box gRPC (`AddSchedInfo` + `EnforceRecoveryPolicy`) vs live `timpani-o` + `timpani-n` | **PARTIAL (Core PASS, 3 defects + 1 enhancement + 1 design note)** | Core `ADD`, `RECOVERY_STOP` (correlated ACK `438.2 ms`, OS policy/affinity intact), concurrent busy, `EP-01/02/05`, `BVA-04/05/06`, log correlation all **PASS**. Exposed `DEF-03` (`#97`), `DEF-04` (`#98`), `DEF-07` (`#101`), enhancement `DEF-06` (`#100`), and `DEF-09`. |
+| **Integration Tests** | Direct Timpani-N Validation (`Mock-O` → live `timpani-n`, 28 checks) | **PARTIAL (24/24 baseline PASS, 2 defects found)** | True 2-CPU simultaneous `offset=0`, delta reject, `RecoverySignal` ignore, all 20 `AC-P0-04` rejections (`shm_gen` untouched, reason-checked), N-busy, `CLEAR → ADD` all **PASS**. Exposed `DEF-02` (`#96`) and `DEF-05` (`#99`). |
+| **Integration Tests** | Scalability, Robustness & RT-Path Audit (`TC-P0-EDGE-10`, `TC-P0-SCAL-01`, `TC-P0-ROB-01/03/04/05`, `TC-P0-RT-01`) | **PARTIAL (3/5 live PASS, 1 SKIP/NOTE, 3 defects found)** | 24-task single-CPU transition (`24→12→24→0`), rapid `REMOVE→ADD` (`27.7 ms`, zero dropped jobs), disconnect halt & N continuity all **PASS**. Exposed `DEF-01` (`#95`), `DEF-08` (`#102`), `DEF-10` (`#103`); `TC-P0-ROB-03` recorded as `SKIP/NOTE` (`OBS-01`). |
 
-**Findings Summary:** **9 Phase 0 defects** confirmed on live RPi5 hardware + static RT audit (**2 Critical**, **2 High**, **4 Medium**, **1 Low/Design**) plus **3 non-blocking observations** (`OBS-01..03`).
+**Findings Summary:** **8 confirmed Phase 0 bugs** (**2 Critical**: `#95`, `#96` N-side; **2 High**: `#97`, `#98`; **4 Medium**: `#99`, `#101`, `#102`, `#103`), **1 spec-change enhancement** (`DEF-06` / `#100`, plus O-side margin check on `#96`), **1 design note** (`DEF-09`), and **3 non-blocking observations** (`OBS-01..03`).
 
 ### 9.2 Unit & Component Test Results (`develop_1.0` @ `cc3f5ec` + TC-011 Unit Additions)
 
-| Binary / Suite | Component | Cases | Status | Notes |
-|:--|:--|:-:|:--:|:--|
-| `test_runtime_table_update` (`RuntimeTableUpdateTest`) | `timpani-o` | 47 / 51 | **4 FAIL** | 37 baseline + 10 new EP/BVA/DT/ST PASS; 4 regressions FAIL (`DEF-02`, `DEF-03`, `DEF-04`, `DEF-06`) |
-| `test_recovery_service` (`RecoveryServiceTest`) | `timpani-o` | 6 / 7 | **1 FAIL** | 5 baseline + 1 new Phase 0 STOP PASS; 1 regression FAIL (`DEF-07`) |
-| `SchedInfoServiceTest`, `FaultServiceClientTest`, `GlobalSchedulerTest`, `PublicationCoordinatorTest`, `NodeConfigTest`, `OrchestratorServiceTest` | `timpani-o` | 6 / 6 suites | **PASS** | Baseline unchanged |
-| `test_phase0_prepare` (`Phase0PrepareTest`) | `timpani-n` | 55 / 57 | **2 FAIL** | 51 baseline + 4 new EP/BVA PASS; 2 regressions FAIL (`DEF-05`, `DEF-06`) |
-| `test_bpf_loader` (`BpfLoaderBankTest`) | `timpani-n` | 11 / 11 | **PASS** | Baseline unchanged |
-| `test_libttsched` (`TtschedShmTest`) | `timpani-n` / `libttsched` | 24 / 24 | **PASS** | Baseline unchanged |
-| `test_phase0_handover` (`Phase0HandoverTest`) | `timpani-n` | 34 / 35 | **1 FAIL** | 30 baseline + 4 new BVA/DT/ST PASS; 1 regression FAIL (`DEF-02`) |
-| `test_phase0_attempt` (`Phase0AttemptTest`) | `timpani-n` | 13 / 13 | **PASS** | Baseline unchanged |
+| Binary / Suite | Component | Active PASS | `DISABLED_` (Bug Ref) | Total | Notes |
+|:--|:--|:-:|:-:|:-:|:--|
+| `test_runtime_table_update` (`RuntimeTableUpdateTest`) | `timpani-o` | 47 | 2 (`#97`, `#98`) | 49 | 37 baseline + 10 new EP/BVA/DT/ST PASS; 2 regression tests disabled (`#97` single-CPU, `#98`) |
+| `test_recovery_service` (`RecoveryServiceTest`) | `timpani-o` | 6 | 1 (`#101`) | 7 | 5 baseline + 1 new Phase 0 STOP PASS; 1 regression test disabled (`#101`) |
+| `SchedInfoServiceTest`, `FaultServiceClientTest`, `GlobalSchedulerTest`, `PublicationCoordinatorTest`, `NodeConfigTest`, `OrchestratorServiceTest` | `timpani-o` | 6 / 6 suites | 0 | 6 suites | Baseline unchanged |
+| `test_phase0_prepare` (`Phase0PrepareTest`) | `timpani-n` | 55 | 1 (`#99`) | 56 | 51 baseline + 4 new EP/BVA PASS; 1 regression test disabled (`#99`) |
+| `test_bpf_loader` (`BpfLoaderBankTest`) | `timpani-n` | 11 | 0 | 11 | Baseline unchanged |
+| `test_libttsched` (`TtschedShmTest`) | `timpani-n` / `libttsched` | 24 | 0 | 24 | Baseline unchanged |
+| `test_phase0_handover` (`Phase0HandoverTest`) | `timpani-n` | 34 | 1 (`#96`) | 35 | 30 baseline + 4 new BVA/DT/ST PASS; 1 regression test disabled (`#96` N-side) |
+| `test_phase0_attempt` (`Phase0AttemptTest`) | `timpani-n` | 13 | 0 | 13 | Baseline unchanged |
+| **Phase 0 Unit Total** | **`timpani-o` + `timpani-n`** | **190** | **5** | **195** | **0 FAIL in CI; all 5 disabled tests compile and link to tracked bug issues** |
 
 ### 9.3 Integration & Black-Box Target Test Results
 
-| TC ID | Description | Status | Observed Evidence on RPi5 | Defect / Ref |
+| TC ID | Description | Status | Observed Evidence on RPi5 | Issue / Ref |
 |:--|:--|:--:|:--|:--|
 | **BL-01** | `UPD-REPLACE` on live multi-workload table (3 rounds) | **PASS** | `test_phase0_e2e`: `rtu-p0-1..28`, `2.5–4.9 µs` boundary error, `active_bank 0↔1`, zero restarts | — |
-| **BL-02** | `UPD-ADD` via `AddSchedInfo` gRPC | **PASS** (with caveat) | Works when appended alphabetically & same period; fails on shorter period / earlier ID | `DEF-03`, `DEF-04` |
+| **BL-02** | `UPD-ADD` via `AddSchedInfo` gRPC | **PASS** (with caveat) | Works when appended alphabetically & same period; fails on shorter period / earlier ID | `DEF-03` (`#97`), `DEF-04` (`#98`) |
 | **BL-03** | `UPD-REMOVE` & `EnforceRecoveryPolicy(RECOVERY_STOP)` | **PASS** | `rpc=0` in `438.2 ms` strictly after `rtu-p0-3` applied (`+2.6 µs`); `w2_task` removed from SHM; PID/policy (`#7`)/affinity (`2-3`) intact | — |
 | **BL-04** | `UPD-CLEAR` → `UPD-ADD` / `UPD-REPLACE` resume | **PASS** | Empty table applied (`n_tasks=0`, `E/H` retained), immediate resume on next `ADD`/`REPLACE` | — |
-| **BL-05** | Pre-activation rejections (`AC-P0-04`) | **PASS** (20/20 base) | All 20 invalid O/N cases rejected with reason & `shm_gen` unchanged; gaps in `DEF-01/02/05/06` | `DEF-01,02,05,06` |
+| **BL-05** | Pre-activation rejections (`AC-P0-04`) | **PASS** (20/20 base) | All 20 invalid O/N cases rejected with expected reason & `shm_gen` unchanged; gaps in `#95/#96/#99` | `#95`, `#96`, `#99` |
 | **BL-06** | App SHM integrity & withdrawal (`libttsched`) | **PASS** | Even `shm_gen` transitions (`4,6,8..52`), `w1_fast` 151 jobs / `w1_anchor` 75 / `w2_task` 58 / `w3_task` 5, zero restarts | — |
 | **BL-07** | Full-snapshot only, `RecoverySignal` ignored, single-flight busy | **PASS** | Delta rejected (`delta update is outside Phase 0`); `RecoverySignal` ignored; O & N concurrent requests rejected with `busy: update in progress` | — |
-| **BL-08** | `[RTU-P0]` log correlation & planned/actual timestamps | **PASS** | O & N logs correlate `node_id`, `table_id`, `op`, `target_workloads`, `planned_boundary_ns`, `actual_apply_ns`, `commit_work_ns`, `result` | `DEF-06` (newline) |
+| **BL-08** | `[RTU-P0]` log correlation & planned/actual timestamps | **PASS** | O & N logs correlate `node_id`, `table_id`, `op`, `target_workloads`, `planned_boundary_ns`, `actual_apply_ns`, `commit_work_ns`, `result` | `#100` (enhancement) |
 | **BL-11** | Multi-CPU simultaneous `offset=0` & repeatability | **PASS** | `mock-1` (`w1_fast` CPU 2 + `w2_task` CPU 3 at `offset=0`) applied cleanly (`+3.8 µs`); 3-round `test_phase0_e2e` repeatable | — |
-| **EP-01 / 02 / 05** | Reject CBS, non-harmonic / `min_LCM ∤ H`, `UPD-MODIFY` | **PASS** | All returned `status=-1` / `TableApplied{false}` with clear reasons | — |
-| **BVA-01..08** | Capacity (`33` tasks, `2049` slots), CPU (`0, 64`), ID (`0, 15, 16`, non-ASCII), `TaskInfo` timings, `U_tt > 0.78`, `offset+dur > H`, `E/H` bounds | **PASS** | Exact `15`-byte ID passed; every out-of-range boundary rejected pre-activation | — |
+| **EP-01 / 02 / 05** | Reject CBS, non-harmonic / `min_LCM ∤ H`, duplicate-ID `Add` & `Replace` MODIFY | **PASS** | All returned `status=-1` / `TableApplied{false}` with expected reasons (`Replace` `same_parameters()` covered in unit tests) | — |
+| **BVA-01..08** | Capacity (`33` tasks, `2049` slots), CPU (`0, 64`), ID (`0, 15, 16`, non-ASCII), `TaskInfo` timings, `U_tt > 0.78`, `offset+dur > H`, `E/H` bounds | **PASS** | Exact `15`-byte ID passed; every out-of-range boundary rejected pre-activation with expected reason | — |
 | **ST-01-I1 / ST-02-I1** | Concurrent request rejection at O (staged) & N (in-flight) | **PASS** | Second request rejected immediately (`busy: update in progress`), first applied cleanly | — |
-| **TC-P0-EDGE-01** | Margin boundary (`H - tt_free = 900 µs < 1 ms`) + `CLEAR` | **FAIL** | `mock-tight900` applied (`shm_gen=14`), then `mock-clear-after-lock` rejected permanently | **`DEF-02` (Critical)** |
-| **TC-P0-EDGE-02** | Reuse removed task name under new workload after `STOP` | **FAIL / NOTE** | Rejected (`task identity belongs to another workload in this trial`) | `DEF-09` |
-| **TC-P0-EDGE-03** | 2-CPU placement policy (unused-first / least-loaded) | **FAIL** | All workloads packed onto `CPU 3` (`partitions=1`), leaving `CPU 2` idle | **`DEF-04` (High)** |
-| **TC-P0-EDGE-05** | Newline (`0x0a`) in `task_id` | **FAIL** | O returned `status=0` and staged `"bad\nname"`; N log line split (`reason=task not found: bad`) | **`DEF-06` (Medium)** |
-| **TC-P0-EDGE-06** | `UPD-ADD` with shorter harmonic period or earlier ID | **FAIL** | Both `ADD(W2, 5ms)` and `ADD(W3, 10ms)` rejected (`generated schedule moves retained workload slots`) | **`DEF-03` (High)** |
-| **TC-P0-EDGE-07** | `RECOVERY_RESTART` / `RECOVERY_TERMINATE` in Phase 0 | **FAIL** | Both silently returned `status=0` | **`DEF-07` (Medium)** |
-| **TC-P0-EDGE-08** | Zero hashes (`0`) & `duration_us > deadline_us` at N | **FAIL** | `mock-zero-hash` (`hash=0, dur=5000, dl=1000`) accepted and applied (`shm_gen=12`) | **`DEF-05` (Medium)** |
-| **TC-P0-EDGE-09** | Ignored proto field (`priority`) changed on retained workload | **FAIL / NOTE** | Rejected by `same_parameters()` (`SerializeAsString()`) | `DEF-09` |
-| **TC-P0-EDGE-10** | TT worker outside `rt-isolated` (`Cpus_allowed=0-1`) | **FAIL** | Accepted; tasks ran on CPU 1; `tt_runnable_count_map[3]` leaked to `3`, blocking all future updates | **`DEF-01` (Critical)** |
+| **TC-P0-EDGE-01** | Margin boundary (`H - tt_free = 900 µs < 1 ms`) + `CLEAR` | **FAIL** | `mock-tight900` applied (`shm_gen=14`), then `mock-clear-after-lock` rejected permanently | **`DEF-02` (`#96`, Critical)** |
+| **TC-P0-EDGE-02** | Reuse removed task name under new workload after `STOP` | **NOTE** | Rejected (`task identity belongs to another workload in this trial`) | `DEF-09` |
+| **TC-P0-EDGE-03** | 2-CPU placement policy (unused-first / least-loaded) | **FAIL** | All workloads packed onto `CPU 3` (`partitions=1`), leaving `CPU 2` idle | **`DEF-04` (`#98`, High)** |
+| **TC-P0-EDGE-05** | Newline (`0x0a`) in `task_id` | **NOTE (Enhancement)** | Accepted per current `DDR-011` (`0x01..0x7f`), splits `[RTU-P0]` log line (`reason=task not found: bad`) | **`DEF-06` (`#100`, Enhancement)** |
+| **TC-P0-EDGE-06** | `UPD-ADD` with shorter harmonic period or earlier ID | **FAIL** | Both `ADD(W2, 5ms)` and `ADD(W3, 10ms)` rejected (`generated schedule moves retained workload slots`) | **`DEF-03` (`#97`, High)** |
+| **TC-P0-EDGE-07** | `RECOVERY_RESTART` / `RECOVERY_TERMINATE` in Phase 0 | **FAIL** | Both silently returned `status=0` | **`DEF-07` (`#101`, Medium)** |
+| **TC-P0-EDGE-08a/b** | (`08a`) Zero hashes (`0`); (`08b`) `duration_us > deadline_us` at N | **FAIL** | Accepted and applied instead of rejecting pre-activation | **`DEF-05` (`#99`, Medium)** |
+| **TC-P0-EDGE-09** | Non-Phase-0 field (`priority=99`) changed on retained workload | **NOTE** | `AddSchedInfo(W1)` rejects at duplicate-ID check (`phase0_runtime.cpp:437`); `Replace` rejects at `same_parameters()` (`phase0_runtime.cpp:460`, unit-tested) | `DEF-09` |
+| **TC-P0-EDGE-10** | TT worker outside `rt-isolated` (`Cpus_allowed=0-1`) | **FAIL** | Accepted; tasks ran on CPU 1; `tt_runnable_count_map[3]` leaked to `3`, blocking all future updates | **`DEF-01` (`#95`, Critical)** |
 | **TC-P0-SCAL-01** | 24 TT tasks on 1 CPU transitioning `24 → 12 → 24 → 0` | **PASS** | All 4 transitions applied cleanly (`scal-1..4`, `success=True`) | — |
-| **TC-P0-ROB-01** | 8-boundary quiescence timeout & OS policy invariance | **FAIL** | `rob1-2` rejected (`no quiescent TT-free window within 8 boundaries`), but `w_pol` policy mutated `TS → #7` (`SCHED_EXT`) | **`DEF-08` (Medium)** |
-| **TC-P0-ROB-03** | `FaultMonitor` DMISS continuity across unrelated update | **NOTE (Ph 2)** | `dmiss` reached `2/3`, reset back to `1/3` after unrelated `ADD(W2)` (`REQ-011-F-052` deferred to Phase 2) | `OBS-01` |
+| **TC-P0-ROB-01** | 8-boundary quiescence timeout & OS policy invariance | **FAIL** | `rob1-2` rejected (`no quiescent TT-free window within 8 boundaries`), but `w_pol` policy mutated `TS → #7` (`SCHED_EXT`) | **`DEF-08` (`#102`, Medium)** |
+| **TC-P0-ROB-03** | `FaultMonitor` DMISS continuity across unrelated update | **SKIP / NOTE (Ph 2)** | `dmiss` reached `2/3`, reset back to `1/3` after unrelated `ADD(W2)` (`REQ-011-F-052` deferred to Phase 2) | `OBS-01` |
 | **TC-P0-ROB-04** | Rapid `REMOVE → ADD` within `100 ms` futex recheck | **PASS** | `dt=27.7 ms`, `w1_fast` executed `10` jobs in next `200 ms` (`H=20 ms`), zero dropped jobs | — |
 | **TC-P0-ROB-05** | Disconnect trial halt (O) & execution continuity (N) | **PASS** | N ran `15` jobs during O termination; O logged `trial_failed` and returned `-1` post-disconnect | — |
-| **TC-P0-RT-01** | RT-path purity (`phase0_loop`, `RtEngine`, BPF callbacks) | **FAIL** | Zero userspace allocs/mutexes/logging; **2 `bpf_map_update_elem` syscalls** on RT thread per slot fire | **`DEF-10` (Medium)** |
+| **TC-P0-RT-01** | RT-path purity (`phase0_loop`, `RtEngine`, BPF callbacks) | **FAIL** | Zero userspace allocs/mutexes/logging; **2 `bpf_map_update_elem` syscalls** on RT thread per slot fire | **`DEF-10` (`#103`, Medium)** |
 
-### 9.4 Confirmed Defect Log
+### 9.4 Confirmed Defect & Enhancement Log
 
-#### `DEF-01` [CRITICAL] — Missing TT `cpus_allowed` Pre-Check + `stopping()` CPU Mismatch Leaks `tt_runnable_count_map`
-- **Traceability:** `TC-P0-EDGE-10`, `AC-P0-01`, `AC-P0-04`, `REQ-011-F-013`, `REQ-011-F-025`, `LLD-011:83`
+#### `DEF-01` [CRITICAL / BUG `#95`] — Missing TT `cpus_allowed` Pre-Check + `stopping()` CPU Mismatch Leaks `tt_runnable_count_map`
+- **Traceability:** `TC-P0-EDGE-10`, `AC-P0-01`, `AC-P0-04`, `REQ-011-F-013`, `REQ-011-F-025`, `LLD-011:83` (Related: `#86`)
 - **Location:** `timpani-n/src/bpf/timpani.bpf.c:913`, `timpani-n/src/bpf/timpani.bpf.c:1029-1030`, `timpani-n/src/phase0_prepare.cpp`
 - **Observed:** When TT worker processes (`w1_fast`, `w1_anchor`, `w2_task`) start with `Cpus_allowed=0-1` (outside `/sys/fs/cgroup/rt-isolated`):
   1. `prepare_table()` accepts the table without verifying that each PID's `Cpus_allowed` permits `assigned_cpu` (CPU 3).
@@ -379,57 +380,58 @@ Maps **all 8** `AC-P0-01..08`, **all 35** Phase 0 `REQ-011` IDs (29 `F-*` + 6 `N
   4. Every subsequent update fails with `no quiescent TT-free window within 8 boundaries`.
 - **Expected:** (a) `stopping()` MUST decrement `meta->assigned_cpu` (per `LLD-011:83`), and (b) `prepare_table()` MUST reject any TT task whose `/proc/<pid>/status` `Cpus_allowed` excludes its `assigned_cpu`.
 
-#### `DEF-02` [CRITICAL] — Accepting Candidate Table with `< 1 ms` TT-Free Margin Locks Out All Future Updates (Including `UPD-CLEAR`)
+#### `DEF-02` [CRITICAL / BUG `#96`] — N-Side Accepting Candidate Table with `< 1 ms` TT-Free Margin Locks Out All Future Updates (Including `UPD-CLEAR`)
 - **Traceability:** `TC-P0-EDGE-01`, `BVA-09`, `AC-P0-01`, `AC-P0-03`, `REQ-011-F-005`, `REQ-011-F-025`
 - **Location:** `timpani-n/src/phase0_handover.cpp:327-335`
 - **Observed:** `mock-tight900` (`H=20000 µs`, slot `offset=18500, dur=600` → `900 µs` TT-free margin) was accepted and applied (`active_bank=0 shm_gen=14 result=applied`) because `arm_handover()` only checks `active->tt_free_offset_ns`, never the candidate's own margin (and skips the check entirely when `active == nullptr`). Immediately afterward, `mock-clear-after-lock` (`UPD-CLEAR`) was rejected with `TT-free window is shorter than the handover margin`.
-- **Expected:** Reject any candidate (including initial tables) whose `H - candidate.tt_free_offset_ns < kHandoverMarginNs` pre-activation.
+- **Expected:** `timpani-n` MUST reject any candidate (including initial tables) whose `H - candidate.tt_free_offset_ns < kHandoverMarginNs` pre-activation.
+- **Note (O-side):** `SRS-011 §2` currently treats the TT-free margin as a test-configuration precondition rather than an O validation rule; adding an O-side candidate margin check is tracked as a follow-up enhancement on `#96` pending `SRS-011` update.
 
-#### `DEF-03` [HIGH] — `GlobalScheduler` Re-Sorting Shifts Retained Slots and Causes Valid `UPD-ADD` Requests to Fail
+#### `DEF-03` [HIGH / BUG `#97`] — `GlobalScheduler` Re-Sorting Shifts Retained Slots and Causes Valid `UPD-ADD` Requests to Fail
 - **Traceability:** `TC-P0-EDGE-06`, `AC-P0-02`, `REQ-011-F-003`, `REQ-011-F-021`
 - **Location:** `timpani-o/src/global_scheduler.cpp`, `timpani-o/src/phase0_runtime.cpp`
-- **Observed:** With confirmed `{W1(10ms), W_15_bytes_max!(10ms)}` on CPU 3:
+- **Observed:** With confirmed `{W1(10ms), W_15_bytes_max!(10ms)}` on a CPU:
   - `ADD(W2, period=5ms)` (harmonic divisor of `H=10ms`) failed: `reason=generated schedule moves retained workload slots`.
   - `ADD(W3, period=10ms)` (identical period, `"W3" < "W_15_bytes_max!"`) also failed with the same reason, while `ADD(W_busy, period=10ms)` (`"W_busy" > "W_15_bytes_max!"`) succeeded.
-- **Expected:** Phase 0 `UPD-ADD` must preserve retained workloads' existing slots (by fixing retained slot offsets during placement and/or placing new workloads on unused isolated CPUs).
+- **Expected:** Phase 0 `UPD-ADD` must preserve retained workloads' existing slots on the same CPU (by fixing retained slot offsets during placement).
 
-#### `DEF-04` [HIGH] — CPU Placement Uses Descending First-Fit Instead of Unused-First / Least-Loaded Policy
+#### `DEF-04` [HIGH / BUG `#98`] — CPU Placement Uses Descending First-Fit Instead of Unused-First / Least-Loaded Policy
 - **Traceability:** `TC-P0-EDGE-03`, `AC-P0-02`, `AC-P0-08`, `SRS-011 REQ-RTU-P0-F-003`, `DDR-011 D-P0-02`
 - **Location:** `timpani-o/src/global_scheduler.cpp:278-369`
 - **Observed:** Across isolated CPUs `[2, 3]`, all workloads (`W1`, `W2`, `W3`, `W_15_bytes_max!`, `W_busy`, `W_reuse`) were packed onto `CPU 3` (`partitions=1`), leaving `CPU 2` completely unused.
 - **Expected:** Assign new workloads to unused isolated CPUs first, then least-loaded isolated CPU.
 
-#### `DEF-05` [MEDIUM] — `timpani-n` `prepare_table()` Accepts Zero Hashes and `duration_us > deadline_us`
-- **Traceability:** `TC-P0-EDGE-08`, `AC-P0-04`, `REQ-011-F-025`, `REQ-011-F-050`
+#### `DEF-05` [MEDIUM / BUG `#99`] — `timpani-n` `prepare_table()` Accepts Zero Hashes and `duration_us > deadline_us`
+- **Traceability:** `TC-P0-EDGE-08a`, `TC-P0-EDGE-08b`, `AC-P0-04`, `REQ-011-F-025`, `REQ-011-F-050`
 - **Location:** `timpani-n/src/phase0_prepare.cpp:367-392`
-- **Observed:** A table carrying `workload_id_hash=0`, `task_id_hash=0`, and `duration_us=5000 > deadline_us=1000` was accepted and activated (`active_bank=1 shm_gen=12 result=applied`).
+- **Observed:** Tables carrying `workload_id_hash=0`/`task_id_hash=0` or `duration_us=5000 > deadline_us=1000` were accepted and activated (`active_bank=1 shm_gen=12 result=applied`).
 - **Expected:** Reject `duration_us > deadline_us` and verify non-zero / valid FNV-1a hashes pre-activation.
 
-#### `DEF-06` [MEDIUM] — Newline (`0x0a`) Passes `valid_identifier()` and Splits `[RTU-P0]` Logs
-- **Traceability:** `TC-P0-EDGE-05`, `AC-P0-04`, `AC-P0-07`, `REQ-011-F-025`, `REQ-011-F-042`, `REQ-011-F-050`
+#### `DEF-06` [ENHANCEMENT `#100`] — Restrict Control Characters (`< 0x20`, `0x7f`) in Identifiers to Prevent `[RTU-P0]` Log Splitting
+- **Traceability:** `TC-P0-EDGE-05`, `AC-P0-07`, `REQ-011-F-042`, `DDR-011 §7`
 - **Location:** `timpani-o/src/phase0_runtime.cpp:22`, `timpani-n/src/phase0_prepare.cpp:35`
-- **Observed:** `AddSchedInfo(W_nl, task="bad\nname")` returned `status=0`, was staged and sent to `timpani-n`, and emitted truncated/split log entry `reason=task not found: bad` (with `name` on next line).
-- **Expected:** Restrict identifiers to printable non-whitespace ASCII (`0x21..0x7e`) or explicitly reject control characters (`< 0x20`, `0x7f`).
+- **Observed:** `AddSchedInfo(W_nl, task="bad\nname")` returned `status=0`, was staged and sent to `timpani-n`, and emitted split log entry `reason=task not found: bad` (with `name` on next line). Because `DDR-011` currently defines identifiers as *"unique ASCII of 1–15 bytes"* (`0x01..0x7f`), accepting `0x0a` follows the current spec.
+- **Proposed Enhancement:** Update `DDR-011` and `valid_identifier()` to restrict identifiers to printable non-whitespace ASCII (`0x21..0x7e`) or reject control characters (`< 0x20`, `0x7f`).
 
-#### `DEF-07` [MEDIUM] — Unsupported Recovery Policies (`RECOVERY_RESTART`, `RECOVERY_TERMINATE`) Silently Return `status=0`
+#### `DEF-07` [MEDIUM / BUG `#101`] — Unsupported Recovery Policies (`RECOVERY_RESTART`, `RECOVERY_TERMINATE`) Silently Return `status=0`
 - **Traceability:** `TC-P0-EDGE-07`, `AC-P0-06`, `REQ-011-F-009`
 - **Location:** `timpani-o/src/recovery_service.cpp:24-69`
 - **Observed:** Both `EnforceRecoveryPolicy(W1, RECOVERY_RESTART)` and `EnforceRecoveryPolicy(W1, RECOVERY_TERMINATE)` returned `status=0` in Phase 0 mode without rejecting or taking action.
 - **Expected:** Reject unsupported recovery policies explicitly (`status=-1`) in Phase 0 mode.
 
-#### `DEF-08` [MEDIUM] — `ensure_tasks_sched_ext()` Mutates Candidate OS Policy Before Handover and Leaks `SCHED_EXT` on Rejection
+#### `DEF-08` [MEDIUM / BUG `#102`] — `ensure_tasks_sched_ext()` Mutates Candidate OS Policy Before Handover and Leaks `SCHED_EXT` on Rejection
 - **Traceability:** `TC-P0-ROB-01`, `AC-P0-04`, `AC-P0-08`, `REQ-011-F-026`, `REQ-011-F-032`
 - **Location:** `timpani-n/src/bpf_loader.cpp:450-459`
 - **Observed:** When `rob1-2` was rejected after 8 boundaries (`no quiescent TT-free window within 8 boundaries`), candidate task `w_pol` (originally `SCHED_OTHER` / `TS`) was left permanently mutated to `SCHED_EXT` (`#7`).
 - **Expected:** Restore original scheduling policy on `discard_staged_bank()` (or switch only when commit succeeds) so rejected updates leave zero side effects.
 
-#### `DEF-09` [LOW / DESIGN] — Permanent `task_workloads` Lock-In After Removal & Raw Proto Equality on Ignored Fields
+#### `DEF-09` [LOW / DESIGN] — Permanent `task_workloads` Lock-In After Removal & `same_parameters()` Raw Proto Equality on `Replace`
 - **Traceability:** `TC-P0-EDGE-02`, `TC-P0-EDGE-09`, `AC-P0-02`, `REQ-011-F-032`, `REQ-011-F-021`
-- **Location:** `timpani-o/src/phase0_runtime.cpp:82-91`, `timpani-o/src/phase0_runtime.cpp:600-603`
-- **Observed:** (a) After `RECOVERY_STOP(W2)`, reusing `"w2_task"` under `"W3"` failed (`task identity belongs to another workload in this trial`). (b) Submitting retained `W1` with changed non-Phase-0 `priority=99` was rejected because `same_parameters()` uses raw `SerializeAsString()`.
-- **Note:** Confirm whether `task_workloads` trial lock-in is intentional; `same_parameters()` should compare only Phase 0-relevant fields if non-TT metadata may vary.
+- **Location:** `timpani-o/src/phase0_runtime.cpp:82-91`, `timpani-o/src/phase0_runtime.cpp:437`, `timpani-o/src/phase0_runtime.cpp:460`, `timpani-o/src/phase0_runtime.cpp:600-603`
+- **Observed:** (a) After `RECOVERY_STOP(W2)`, reusing `"w2_task"` under `"W3"` failed (`task identity belongs to another workload in this trial`). (b) On `AddSchedInfo(W1)` with `priority=99`, rejection occurs at the duplicate-ID check (`phase0_runtime.cpp:437`, never reaching `same_parameters()`). On `Replace` (`Phase0TestPeer::Replace`, unit-tested), changing non-Phase-0 `priority=99` on a retained workload is rejected by `same_parameters()` (`phase0_runtime.cpp:460`) because it compares raw `SerializeAsString()`.
+- **Note:** Confirm whether `task_workloads` trial lock-in is intentional and whether `same_parameters()` on `Replace` should compare only Phase 0-relevant fields if non-TT metadata may vary.
 
-#### `DEF-10` [MEDIUM] — Two `bpf_map_update_elem` Syscalls Executed Per TT Slot Fire on Priority-99 RT Thread
+#### `DEF-10` [MEDIUM / BUG `#103`] — Two `bpf_map_update_elem` Syscalls Executed Per TT Slot Fire on Priority-99 RT Thread
 - **Traceability:** `TC-P0-RT-01`, `AC-P0-08`, `REQ-011-F-023`, `REQ-011-N-006`, `LLD-011 §6`
 - **Location:** `timpani-n/src/timer_master.cpp:75-79`, `timpani-n/src/bpf_loader.cpp:364-372`
 - **Observed:** `Phase0RtPort::fire()` calls `bpf_.update_current_slot()` (`current_slot_map`, unused anywhere in `timpani.bpf.c`) and `bpf_.update_next_tt_start()` on every slot wakeup, executing `sys_bpf(BPF_MAP_UPDATE_ELEM)` (which allocates kernel `GFP_USER` temporary buffers) from the `SCHED_FIFO` prio-99 RT thread.

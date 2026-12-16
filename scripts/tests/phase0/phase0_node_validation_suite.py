@@ -134,9 +134,9 @@ def main():
     servicer = MockOrchestrator()
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
     ncrpc.add_OrchestratorServiceServicer_to_server(servicer, server)
-    server.add_insecure_port(f"0.0.0.0:{args.port}")
+    server.add_insecure_port(f"127.0.0.1:{args.port}")
     server.start()
-    print(f"[Mock-O] Listening on 0.0.0.0:{args.port}, waiting for timpani-n...", flush=True)
+    print(f"[Mock-O] Listening on 127.0.0.1:{args.port}, waiting for timpani-n...", flush=True)
 
     assert servicer.ready_ev.wait(timeout=20.0), "timpani-n did not send NodeReady"
     print(f"[Mock-O] Connected node_id={servicer.connected_node}", flush=True)
@@ -147,7 +147,6 @@ def main():
         results.append((tc, name, ok, detail))
         print(f"[{'PASS' if ok else 'FAIL'}] {tc} ({name}): {detail}", flush=True)
 
-    # 1. BL-11: Multi-CPU simultaneous offset=0 (w1_fast on cpu_a, w2_task on cpu_b)
     p_a = make_part("p_a", [args.cpu_a], [
         make_slot("W1", "w1_fast", 0, 1000, 5000, args.cpu_a),
         make_slot("W1", "w1_fast", 10000, 1000, 5000, args.cpu_a),
@@ -155,6 +154,18 @@ def main():
     p_b = make_part("p_b", [args.cpu_b], [
         make_slot("W2", "w2_task", 0, 1000, 5000, args.cpu_b),
     ])
+
+    # 0. BVA-08d: Test epoch_ns uint64 overflow BEFORE baseline installation so
+    # active.has_table is false and select_boundary() overflow check runs
+    # instead of the active-epoch mismatch check.
+    ack_ovf = servicer.send_and_wait(ncpb.ControlCommand(
+        full_table=make_table("mock-eovf", [p_a], epoch_ns=(1 << 64) - 1000)
+    ))
+    rec("BVA-08d", "epoch_ns uint64 overflow",
+        ack_ovf is not None and ack_ovf[2] is False and "uint64" in ack_ovf[3],
+        f"ack={ack_ovf}")
+
+    # 1. BL-11: Multi-CPU simultaneous offset=0 (w1_fast on cpu_a, w2_task on cpu_b)
     ack = servicer.send_and_wait(ncpb.ControlCommand(full_table=make_table("mock-1", [p_a, p_b])))
     shm0 = read_shm(args.shm_path)
     rec("BL-11-2CPU", "2-CPU simultaneous offset=0",
@@ -185,23 +196,35 @@ def main():
         shm_rec["gen"] == base_gen and "w1_fast" in [n for n, _ in shm_rec["tasks"]],
         f"shm_gen={shm_rec['gen']} tasks={[n for n, _ in shm_rec['tasks']]}")
 
-    def expect_reject(tc, name, tbl):
+    def expect_reject(tc, name, tbl, expected_substr):
         a = servicer.send_and_wait(ncpb.ControlCommand(full_table=tbl))
         s = read_shm(args.shm_path)
-        ok = (a is not None and a[2] is False and len(a[3]) > 0 and s["gen"] == base_gen)
-        rec(tc, name, ok, f"ack={a} shm_gen={s['gen']}")
+        ok = (
+            a is not None
+            and a[2] is False
+            and expected_substr in a[3]
+            and s["gen"] == base_gen
+        )
+        rec(tc, name, ok, f"ack={a} expected={expected_substr!r} shm_gen={s['gen']}")
 
     # 4. DT-03-R4: Wrong node_id & empty table_id
-    expect_reject("DT-03-R4a", "Wrong node_id", make_table("mock-wn", [p_a], node_id="wrong_node"))
-    expect_reject("DT-03-R4b", "Empty table_id", make_table("", [p_a]))
+    expect_reject("DT-03-R4a", "Wrong node_id",
+                  make_table("mock-wn", [p_a], node_id="wrong_node"),
+                  "node_id mismatch")
+    expect_reject("DT-03-R4b", "Empty table_id",
+                  make_table("", [p_a]),
+                  "empty table_id")
 
-    # 5. DT-03-R5 / BVA-08: H=0, H changed, E changed, E uint64 overflow
-    expect_reject("BVA-08a", "hyperperiod_us=0", make_table("mock-h0", [p_a], hyperperiod_us=0))
+    # 5. DT-03-R5 / BVA-08: H=0, H changed, E changed
+    expect_reject("BVA-08a", "hyperperiod_us=0",
+                  make_table("mock-h0", [p_a], hyperperiod_us=0),
+                  "hyperperiod_us must be positive")
     expect_reject("BVA-08b", "Changed hyperperiod_us (10000 != 20000)", make_table("mock-hchg", [
         make_part("p_a", [args.cpu_a], [make_slot("W1", "w1_fast", 0, 1000, 5000, args.cpu_a)])
-    ], hyperperiod_us=10000))
-    expect_reject("BVA-08c", "Changed epoch_ns (1000000 != 0)", make_table("mock-echg", [p_a], epoch_ns=1000000))
-    expect_reject("BVA-08d", "epoch_ns uint64 overflow", make_table("mock-eovf", [p_a], epoch_ns=(1 << 64) - 1000))
+    ], hyperperiod_us=10000), "hyperperiod_us differs")
+    expect_reject("BVA-08c", "Changed epoch_ns (1000000 != 0)",
+                  make_table("mock-echg", [p_a], epoch_ns=1000000),
+                  "epoch_ns differs")
 
     # 6. DT-03-R6: CBS entries & EVENT_DRIVEN layer
     expect_reject("DT-03-R6a", "CBS entry present in Phase 0", make_table("mock-cbs", [
@@ -210,55 +233,56 @@ def main():
             workload_id="Wc", task_id="w2_task", budget_us=1000, period_us=20000, deadline_us=20000,
             workload_id_hash=fnv1a64("Wc"), task_id_hash=fnv1a64("w2_task"), current_limit=3
         )])
-    ]))
+    ]), "CBS entries")
     expect_reject("DT-03-R6b", "EVENT_DRIVEN layer model", make_table("mock-evt", [
         p_a,
         make_part("p_evt", [args.cpu_b], [make_slot("W2", "w2_task", 0, 1000, 5000, args.cpu_b)], model=ncpb.EVENT_DRIVEN)
-    ]))
+    ]), "non-TT layer")
 
     # 7. DT-03-R7 / BVA-03: Non-isolated CPU, CPU 64, multi-CPU task, retained task migration
     expect_reject("BVA-03a", f"Non-isolated CPU {args.non_isolated_cpu}", make_table("mock-cpu0", [
         p_a, make_part("p_noniso", [args.non_isolated_cpu], [make_slot("W3", "w3_task", 0, 1000, 5000, args.non_isolated_cpu)])
-    ]))
+    ]), "not isolated")
     expect_reject("BVA-03b", "Out-of-mask CPU 64", make_table("mock-cpu64", [
         p_a, make_part("p_cpu64", [64], [make_slot("W3", "w3_task", 0, 1000, 5000, 64)])
-    ]))
+    ]), "not isolated")
     expect_reject("EP-04a", "Single task distributed across 2 CPUs", make_table("mock-2cpu-task", [
         p_a, make_part("p_dup", [args.cpu_b], [make_slot("W1", "w1_fast", 2000, 1000, 5000, args.cpu_b)])
-    ]))
+    ]), "moves between CPUs")
     expect_reject("EP-04b", "Retained task migrated to different CPU", make_table("mock-migrate", [
         make_part("p_mig", [args.cpu_b], [
             make_slot("W1", "w1_fast", 0, 1000, 5000, args.cpu_b),
             make_slot("W1", "w1_fast", 10000, 1000, 5000, args.cpu_b),
         ])
-    ]))
+    ]), "retained task CPU changed")
 
     # 8. DT-03-R8 / BVA-01/02/04/07: slot bounds, capacity, ID length, hash collision
     expect_reject("BVA-07a", "offset_us + duration_us > H", make_table("mock-over", [
         p_a, make_part("p_over", [args.cpu_b], [make_slot("W3", "w3_task", 19500, 1000, 5000, args.cpu_b)])
-    ]))
+    ]), "slot end exceeds hyperperiod")
     expect_reject("BVA-07b", "duration_us=0", make_table("mock-dur0", [
         p_a, make_part("p_d0", [args.cpu_b], [make_slot("W3", "w3_task", 0, 0, 5000, args.cpu_b)])
-    ]))
+    ]), "duration/deadline must be > 0")
     expect_reject("BVA-07c", "deadline_us=0", make_table("mock-dl0", [
         p_a, make_part("p_dl0", [args.cpu_b], [make_slot("W3", "w3_task", 0, 1000, 0, args.cpu_b)])
-    ]))
-    many_slots = [make_slot("W3", "w3_task", (i % 2000) * 9, 5, 100, args.cpu_b) for i in range(2049)]
+    ]), "duration/deadline must be > 0")
+    # 2049 strictly non-overlapping slots (max end = 2048 * 9 + 5 = 18437 < 20000)
+    many_slots = [make_slot("W3", "w3_task", i * 9, 5, 100, args.cpu_b) for i in range(2049)]
     expect_reject("BVA-02", "2049 TT slots (> kMaxTtSlots=2048)", make_table("mock-2049", [
         make_part("p_many", [args.cpu_b], many_slots)
-    ]))
+    ]), "capacity exceeds 2048")
     many_tasks = [make_slot(f"W{i}", f"t_{i}", i * 100, 50, 100, args.cpu_b) for i in range(33)]
     expect_reject("BVA-01", "33 unique TT tasks (> kMaxTasks=32)", make_table("mock-33t", [
         make_part("p_33t", [args.cpu_b], many_tasks)
-    ]))
+    ]), "capacity exceeds 32")
     expect_reject("BVA-04", "task_id length 16 (> kMaxIdBytes=15)", make_table("mock-id16", [
         p_a, make_part("p_id16", [args.cpu_b], [make_slot("W3", "task_16_bytes_xx", 0, 1000, 5000, args.cpu_b)])
-    ]))
+    ]), "1..15-byte ASCII")
     expect_reject("EP-03-coll", "Hash collision (distinct task_id, identical hash)", make_table("mock-hcoll", [
         p_a, make_part("p_hc", [args.cpu_b], [
             make_slot("W2", "w2_task", 0, 1000, 5000, args.cpu_b, thash=fnv1a64("w1_fast"))
         ])
-    ]))
+    ]), "ID/hash conflict")
 
     # 9. ST-02-I1: Concurrent 2nd full_table rejected with busy
     p_b_w3 = make_part("p_b_w3", [args.cpu_b], [make_slot("W3", "w3_task", 0, 1000, 5000, args.cpu_b)])
@@ -285,26 +309,35 @@ def main():
         and ack_res and ack_res[2] and [n for n, _ in shm_res["tasks"]] == ["w1_fast"],
         f"clr={ack_clr} clr_n={shm_clr['n_tasks']} res={ack_res} res_tasks={[n for n, _ in shm_res['tasks']]}")
 
-    # 11. TC-P0-EDGE-08: Zero hashes and duration_us > deadline_us should be rejected pre-activation
-    p_invalid_slot = make_part("p_inv_slot", [args.cpu_b], [
-        make_slot("W3", "w3_task", 0, 5000, 1000, args.cpu_b, whash=0, thash=0)
+    # 11a. TC-P0-EDGE-08a (#99): Zero workload/task hashes rejected pre-activation
+    p_zero_hash = make_part("p_zero_hash", [args.cpu_b], [
+        make_slot("W3", "w3_task", 0, 1000, 5000, args.cpu_b, whash=0, thash=0)
     ])
-    ack_edge8 = servicer.send_and_wait(ncpb.ControlCommand(full_table=make_table("mock-zero-hash", [p_a, p_invalid_slot])))
-    rec("TC-P0-EDGE-08", "Reject zero hashes and duration_us > deadline_us",
-        ack_edge8 is not None and ack_edge8[2] is False,
-        f"ack={ack_edge8}")
+    ack_edge8a = servicer.send_and_wait(ncpb.ControlCommand(full_table=make_table("mock-zero-hash", [p_a, p_zero_hash])))
+    rec("TC-P0-EDGE-08a", "Reject zero workload/task hashes (#99)",
+        ack_edge8a is not None and ack_edge8a[2] is False,
+        f"ack={ack_edge8a}")
 
-    # 12. TC-P0-EDGE-01 / BVA-09: Candidate with H - tt_free = 900us (< 1ms handover margin) should be rejected
+    # 11b. TC-P0-EDGE-08b (#99): duration_us > deadline_us rejected pre-activation
+    p_dur_gt_dl = make_part("p_dur_gt_dl", [args.cpu_b], [
+        make_slot("W3", "w3_task", 0, 5000, 1000, args.cpu_b)
+    ])
+    ack_edge8b = servicer.send_and_wait(ncpb.ControlCommand(full_table=make_table("mock-dur-gt-dl", [p_a, p_dur_gt_dl])))
+    rec("TC-P0-EDGE-08b", "Reject duration_us > deadline_us (#99)",
+        ack_edge8b is not None and ack_edge8b[2] is False,
+        f"ack={ack_edge8b}")
+
+    # 12. TC-P0-EDGE-01 / BVA-09 (#96): Candidate with H - tt_free = 900us (< 1ms handover margin) rejected
     p_tight = make_part("p_b_tight", [args.cpu_b], [
         make_slot("W2", "w2_task", 18500, 600, 1000, args.cpu_b),
     ])
     ack_tight = servicer.send_and_wait(ncpb.ControlCommand(full_table=make_table("mock-tight900", [p_a, p_tight])))
-    rec("TC-P0-EDGE-01a", "Reject candidate with TT-free margin < 1ms (900us)",
+    rec("TC-P0-EDGE-01a", "Reject candidate with TT-free margin < 1ms (900us) (#96)",
         ack_tight is not None and ack_tight[2] is False,
         f"ack={ack_tight}")
     if ack_tight and ack_tight[2]:
         ack_clr2 = servicer.send_and_wait(ncpb.ControlCommand(full_table=make_table("mock-clear-after-tight", [])))
-        rec("TC-P0-EDGE-01b", "UPD-CLEAR remains accepted after tight-margin table",
+        rec("TC-P0-EDGE-01b", "UPD-CLEAR remains accepted after tight-margin table (#96)",
             ack_clr2 is not None and ack_clr2[2] is True,
             f"ack={ack_clr2}")
 

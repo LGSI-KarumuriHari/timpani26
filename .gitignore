@@ -140,3 +140,6 @@ sample-apps/build/
 
 # Agent coordination files (managed in dev/sh-agent-md only)
 .agent/
+
+# Phase 0 QA runner logs and generated protobuf stubs
+/qa_logs/

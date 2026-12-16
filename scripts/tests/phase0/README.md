@@ -11,7 +11,7 @@ This directory provides the single-entry runner and Python integration suites fo
 
 | Partition | Suite | Code Location |
 |:--|:--|:--|
-| **Unit Tests** | `timpani-o` & `timpani-n` C++ Unit / Component Suites (193 Phase 0 tests + 6 general `timpani-o` suites) | `timpani-o/tests/test_runtime_table_update.cpp`, `timpani-o/tests/test_recovery_service.cpp`, `timpani-n/tests/test_phase0_{prepare,handover,attempt}.cpp`, `timpani-n/tests/test_bpf_loader.cpp`, `timpani-n/tests/test_libttsched.cpp` |
+| **Unit Tests** | `timpani-o` & `timpani-n` C++ Unit / Component Suites (195 Phase 0 tests: 190 active + 5 `DISABLED_` bug regressions, plus 6 general `timpani-o` suites) | `timpani-o/tests/test_runtime_table_update.cpp`, `timpani-o/tests/test_recovery_service.cpp`, `timpani-n/tests/test_phase0_{prepare,handover,attempt}.cpp`, `timpani-n/tests/test_bpf_loader.cpp`, `timpani-n/tests/test_libttsched.cpp` |
 | **Integration Tests** | Live Target E2E (`REPLACE`, `ADD`, `REMOVE`, `CLEAR`, busy/invalid rejections, 3 rounds) | `timpani-o/tests/test_phase0_e2e.cpp` + `sample-apps/src/sample_apps.c` |
 | **Integration Tests** | Pullpiri Black-Box gRPC Suite (`AddSchedInfo`, `EnforceRecoveryPolicy`, EP/BVA/ST/EDGE) | `scripts/tests/phase0/phase0_pullpiri_suite.py` |
 | **Integration Tests** | Direct Timpani-N Pre-Activation & Handover Suite (mock `OrchestratorService.NodeStream`) | `scripts/tests/phase0/phase0_node_validation_suite.py` |

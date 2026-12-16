@@ -61,11 +61,24 @@ ensure_stubs() {
   fi
 }
 
+ACTIVE_PIDS=()
+
 kill_pids() {
   for p in "$@"; do kill -TERM "$p" 2>/dev/null || true; done
-  sleep 1
-  for p in "$@"; do kill -KILL "$p" 2>/dev/null || true; done
+  if [[ $# -gt 0 ]]; then
+    sleep 1
+    for p in "$@"; do kill -KILL "$p" 2>/dev/null || true; done
+  fi
 }
+
+cleanup_active() {
+  if [[ ${#ACTIVE_PIDS[@]} -gt 0 ]]; then
+    kill_pids "${ACTIVE_PIDS[@]}"
+    ACTIVE_PIDS=()
+  fi
+}
+
+trap cleanup_active EXIT INT TERM
 
 run_unit_tests() {
   echo "=== UNIT TESTS: timpani-o & timpani-n Phase 0 Suites ==="
@@ -77,17 +90,17 @@ run_unit_tests() {
 
 run_integration_e2e() {
   echo "=== INTEGRATION [1/4]: Live Target E2E (test_phase0_e2e) ==="
-  local pids=()
+  ACTIVE_PIDS=()
   rm -f /dev/shm/timpani_ttsched
   "$BUILD_N/timpani-n" -n "$NODE_ID" -p 50060 --runtime-table-update-phase0 > "$LOG_DIR/e2e_n.log" 2>&1 &
-  pids+=($!)
+  ACTIVE_PIDS+=($!)
   sleep 1
   for t in w1_fast w1_anchor w2_task w3_task; do
     (
       echo "$BASHPID" > "$CGROUP_PROCS"
       exec env LD_LIBRARY_PATH="$BUILD_APPS" "$BUILD_APPS/sample_apps" -p 20 -d 18 -r 200 -a 3 --bpf "$t"
     ) > "$LOG_DIR/e2e_${t}.log" 2>&1 &
-    pids+=($!)
+    ACTIVE_PIDS+=($!)
   done
   sleep 1
   set +e
@@ -96,27 +109,27 @@ run_integration_e2e() {
     "$BUILD_O/tests/test_phase0_e2e"
   local rc=$?
   set -e
-  kill_pids "${pids[@]}"
+  cleanup_active
   return $rc
 }
 
 run_integration_pullpiri() {
   echo "=== INTEGRATION [2/4]: Pullpiri Black-Box gRPC Suite ==="
   ensure_stubs
-  local pids=()
+  ACTIVE_PIDS=()
   rm -f /dev/shm/timpani_ttsched "$LOG_DIR/pullpiri_o.log" "$LOG_DIR/pullpiri_n.log"
   "$BUILD_O/timpani-o" -c "$NODE_CONFIG" --runtime-table-update-phase0 > "$LOG_DIR/pullpiri_o.log" 2>&1 &
-  pids+=($!)
+  ACTIVE_PIDS+=($!)
   sleep 1
   "$BUILD_N/timpani-n" -n "$NODE_ID" -p 50060 --runtime-table-update-phase0 > "$LOG_DIR/pullpiri_n.log" 2>&1 &
-  pids+=($!)
+  ACTIVE_PIDS+=($!)
   sleep 1
   for t in w1_fast w2_task w3_task id_15_bytes_max; do
     (
       echo "$BASHPID" > "$CGROUP_PROCS"
       exec env LD_LIBRARY_PATH="$BUILD_APPS" "$BUILD_APPS/sample_apps" -p 20 -d 18 -r 200 -a 3 --bpf "$t"
     ) > "$LOG_DIR/pullpiri_${t}.log" 2>&1 &
-    pids+=($!)
+    ACTIVE_PIDS+=($!)
   done
   sleep 1
   set +e
@@ -124,24 +137,24 @@ run_integration_pullpiri() {
     --stubs-dir "$STUBS_DIR" --o-log "$LOG_DIR/pullpiri_o.log" --n-log "$LOG_DIR/pullpiri_n.log" --node-id "$NODE_ID"
   local rc=$?
   set -e
-  kill_pids "${pids[@]}"
+  cleanup_active
   return $rc
 }
 
 run_integration_node_validation() {
   echo "=== INTEGRATION [3/4]: Direct Timpani-N Validation Suite ==="
   ensure_stubs
-  local pids=()
+  ACTIVE_PIDS=()
   rm -f /dev/shm/timpani_ttsched "$LOG_DIR/node_val_n.log"
   "$BUILD_N/timpani-n" -n "$NODE_ID" -p 50060 --runtime-table-update-phase0 > "$LOG_DIR/node_val_n.log" 2>&1 &
-  pids+=($!)
+  ACTIVE_PIDS+=($!)
   sleep 1
   for t in w1_fast w2_task w3_task; do
     (
       echo "$BASHPID" > "$CGROUP_PROCS"
       exec env LD_LIBRARY_PATH="$BUILD_APPS" "$BUILD_APPS/sample_apps" -p 20 -d 18 -r 200 -a 3 --bpf "$t"
     ) > "$LOG_DIR/node_val_${t}.log" 2>&1 &
-    pids+=($!)
+    ACTIVE_PIDS+=($!)
   done
   sleep 1
   set +e
@@ -149,7 +162,7 @@ run_integration_node_validation() {
     --stubs-dir "$STUBS_DIR" --node-id "$NODE_ID"
   local rc=$?
   set -e
-  kill_pids "${pids[@]}"
+  cleanup_active
   return $rc
 }
 

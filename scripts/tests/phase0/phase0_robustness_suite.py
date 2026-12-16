@@ -162,7 +162,7 @@ def main():
         mock = MockO()
         srv = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
         ncrpc.add_OrchestratorServiceServicer_to_server(mock, srv)
-        srv.add_insecure_port(f"0.0.0.0:{port}")
+        srv.add_insecure_port(f"127.0.0.1:{port}")
         srv.start()
         flog = open(n_log_path, "w")
         np = subprocess.Popen(
@@ -258,9 +258,10 @@ def main():
             txt = open(nlog, errors="replace").read()
             after = txt.split("table_id=rob3-2")[-1] if "table_id=rob3-2" in txt else ""
             reset_seen = "dmiss=1/3" in after
-            print(f"[{'NOTE' if reset_seen else 'PASS'}] TC-P0-ROB-03: ack1={ack1} ack2={ack2} "
-                  f"before={seen} reset_to_1_after_update={reset_seen}", flush=True)
-            return True  # Tracked as Phase 2 REQ-011-F-052 observation
+            print(f"[NOTE] TC-P0-ROB-03 (Phase 2 REQ-011-F-052 observation): "
+                  f"ack1={ack1} ack2={ack2} before={seen} "
+                  f"reset_to_1_after_update={reset_seen}", flush=True)
+            return "NOTE"
         finally:
             mock.cmd_q.put(None)
             srv.stop(1)
@@ -404,9 +405,15 @@ def main():
         "TC-P0-ROB-04": test_rob_04(),
         "TC-P0-ROB-05": test_rob_05(),
     }
-    passed = sum(1 for v in res.values() if v)
-    print(f"\n=== ROBUSTNESS SUITE SUMMARY: {passed}/{len(res)} passed: {res} ===", flush=True)
-    return 0 if passed == len(res) else 1
+    scored = {k: v for k, v in res.items() if isinstance(v, bool)}
+    notes = {k: v for k, v in res.items() if not isinstance(v, bool)}
+    passed = sum(1 for v in scored.values() if v)
+    print(
+        f"\n=== ROBUSTNESS SUITE SUMMARY: {passed}/{len(scored)} passed, "
+        f"{len(notes)} note/skip: {res} ===",
+        flush=True,
+    )
+    return 0 if passed == len(scored) else 1
 
 
 if __name__ == "__main__":
