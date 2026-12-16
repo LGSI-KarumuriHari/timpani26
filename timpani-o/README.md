@@ -334,10 +334,11 @@ Linux target evidence is still required.
 
 ## Registry (Optional)
 
-For deployment to internal registry:
+The registry path in the Docker build and script execution may be invalid, so modify it to match each developer's own environment (set the `REGISTRY` environment variable):
 
 ```bash
-podman login sdv.lge.com
-podman tag timpani-o:latest sdv.lge.com/timpani/timpani-o:v0.1.0
-podman push sdv.lge.com/timpani/timpani-o:v0.1.0
+export REGISTRY=<your-registry>
+podman login ${REGISTRY}
+podman tag timpani-o:latest ${REGISTRY}/timpani/timpani-o:v0.1.0
+podman push ${REGISTRY}/timpani/timpani-o:v0.1.0
 ```
