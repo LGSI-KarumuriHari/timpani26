@@ -5,7 +5,8 @@
 set -e
 
 # Image configuration
-REGISTRY="sdv.lge.com"
+# The default registry path may be invalid; set REGISTRY to match your own environment.
+REGISTRY="${REGISTRY:-localhost}"
 IMAGE_NAME="timpani/timpani-o"
 VERSION="${1:-latest}"
 
