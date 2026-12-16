@@ -37,7 +37,7 @@ Schedule changes that occur in actual operation fall into five categories.
 | **In-place parameter change (MODIFY)** | Change only the period, budget, and CPU while retaining the workload list | Adjust the timing conditions of running jobs | Phase 1 |
 
 > **Design point — the delivery method is always a single 'full table (Full Snapshot)'**  
-> Semantically, these are "additions" or "removals," but instead of complex partial-modification commands, the **complete table with the change reflected** is sent to the node. Even when a specific workload is stopped for fault recovery (`RECOVERY_STOP`), it is not removed directly through a separate stop signal; instead, a new full table that excludes that workload is sent and switched over safely in the same way.
+> Semantically, these are "additions" or "removals," but instead of complex partial-modification commands, the **complete table with the change reflected** is sent to the node. In Phase 0 (L1 TT workloads, with the Phase 0 option `--runtime-table-update-phase0` enabled), even when a specific workload is stopped for fault recovery (`RECOVERY_STOP`), it is not removed directly through a separate stop signal; instead, a new full table that excludes that workload is sent and switched over safely in the same way. Without the option, and for the L2 (CBS, event-driven) workloads of feature 008, STOP still uses the direct `RecoverySignal` path, which clears the CBS state and closes the Event sources of the workload; L2 removal through the table path is a Phase 1 item.
 
 ---
 
@@ -64,7 +64,7 @@ flowchart LR
     N -->|"Actual application completion report (ACK)"| O
 ```
 
-- **Upper-level orchestrator (Pullpiri, etc.):** Decides which workloads to run or stop and makes the request. When a workload is stopped due to a fault (`STOP`), the container is terminated only after a completion reply is confirmed, indicating that schedule cleanup on the node has finished.
+- **Upper-level orchestrator (Pullpiri, etc.):** Decides which workloads to run or stop and makes the request. In Phase 0 (L1 TT workloads, Phase 0 option enabled), when a workload is stopped due to a fault (`STOP`), the container is terminated only after a completion reply is confirmed, indicating that schedule cleanup on the node has finished. On the default path, which the L2 (event-driven) workloads of feature 008 use, Timpani-O replies once the `RecoverySignal(ACTION_STOP)` has been sent to the node, without a confirmation of the node cleanup.
 - **Timpani-O (the only schedule generator):** Does not overwrite the currently confirmed model directly; instead, it creates a separate 'candidate table' and verifies schedulability. The confirmed `E/H` execution frame remains fixed in Phase 0; a candidate's minimum period LCM only describes its repeat cycle, and slots are expanded over the same `H`. Only after the node reports that it has finished applying the change at the actual boundary does O promote the candidate to the confirmed state.
 - **Timpani-N non-real-time (Non-RT) path:** Exclusively handles heavy preparation and cleanup. It pre-checks whether the input is valid, prepares the new settings in a standby space that does not affect current execution, and, once switchover is complete, releases the previous resources and reports the result.
 - **Timpani-N real-time (RT) timer & kernel (BPF):** The real-time (RT) path performs no memory allocation, map writes, network communication, or log output. It activates the pre-prepared configuration at the period boundary with only a lightweight switch.
@@ -84,7 +84,7 @@ flowchart LR
 ```
 
 ### Step 1: Candidate Verification and Background Preparation
-When Timpani-O keeps existing active tasks pinned to their original cores and sends a new table in which only new workloads are assigned to empty (or least-loaded) cores, Timpani-N first checks whether the target node, required values, isolated CPU set, and per-task core pinning are valid. If there is a problem, such as a single task spanning multiple cores or an existing task's core being changed, it immediately rejects the table to safely protect the currently running table.
+When Timpani-O keeps existing active tasks pinned to their original cores and sends a new table in which new workloads are packed onto the isolated cores in a fixed order (a core takes a workload while its utilization bound holds; a workload that fits no core is rejected, and load is not balanced), Timpani-N first checks whether the target node, required values, isolated CPU set, and per-task core pinning are valid. If there is a problem, such as a single task spanning multiple cores or an existing task's core being changed, it immediately rejects the table to safely protect the currently running table.
 
 If there is no problem, the new slots and per-task assigned-CPU information are written into the empty standby space among the kernel (BPF) **dual banks (for current execution / for next standby)**, and the new shared-memory view to be presented to applications is also prepared in advance. (Only one update is processed at a time; additional requests that arrive during processing are rejected.)
 

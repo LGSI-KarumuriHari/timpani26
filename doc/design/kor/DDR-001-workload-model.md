@@ -49,6 +49,8 @@ Pullpiri가 워크로드를 L1~L4로 분류하여 TIMPANI에 전달하면, TIMPA
 | `Periodic` | 고정 주기 반복 실행 | `period_us` |
 | `Sporadic` | 이벤트 활성화, 최소 도착 간격 보장 | `min_inter_arrival_us` |
 
+> **참고 (2026-12-15, DDR-008 D-29):** feature 008의 P1에서 L2 task의 MIT는 task의 `period`로 준다. 출시된 인터페이스에는 `min_inter_arrival_us` 필드가 없다. 전용 MIT 필드는 미결이다 (DDR-008 D-29).
+
 > **Aperiodic 제외**: Aperiodic 워크로드는 MIT (Minimum Inter-arrival Time)가 없어 CBS를 적용할 수 없습니다.
 > timpani에서 관리하지 않으며, Pullpiri가 L3/L4 (CFS)로 직접 배포합니다.
 
@@ -83,6 +85,8 @@ Sporadic        │  L2 (CBS, Isolated)      │  (timpani 미관리)
 - Periodic + SafetyCritical → L1 (TT). Sporadic + SafetyCritical → L2 (CBS).
 
 > `Sporadic + SafetyCritical` (L2)의 경우, CBS만으로는 ISO 26262 FFI를 만족하기 어렵다. 듀얼모드(TT_FLOOR 워치독)는 DDR-002에서 정의한다.
+
+> **참고 (2026-12-15, DDR-008 D-13):** DDR-002 §7의 듀얼모드(TT_FLOOR 워치독)는 채택하지 않는다 (DDR-007 §0, DDR-008 D-13). Event 침묵 감시(`WATCHDOG`)는 P2이다.
 
 ---
 
@@ -126,6 +130,8 @@ message TaskSpec {
   uint32 deadline_us = 4;
 }
 ```
+
+> **참고 (2026-12-15, DDR-008 D-29):** 출시된 인터페이스(`schedinfo.proto` `TaskInfo`)에는 `min_inter_arrival_us`가 없다. `period`는 L1에서 TT 주기이다. L2에서는 CBS 주기 T_s이고, P1에서는 MIT이기도 하다. `period`가 없는 L2 task를 거부하는 검사는 열린 PR #104에 있다. 전용 MIT 필드는 protobuf 승인이 필요하다. 프로젝트 리더가 다르게 정하지 않는 한 P2이다.
 
 ---
 
