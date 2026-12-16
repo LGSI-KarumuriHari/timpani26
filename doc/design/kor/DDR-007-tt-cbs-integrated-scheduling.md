@@ -10,6 +10,8 @@ SPDX-License-Identifier: MIT
 **작성:** Human (Lead Architect) + AI
 
 > **2026-11-13 보충:** [Weekly 2026-11-12](https://github.com/eclipse-timpani/timpani26/discussions/4)의 TT 슬롯 종료 강제 요구는 §4.3.1에서 관리한다. 기존 §4.3의 TT_END는 목표 설계 스케치이며 현재 구현이 슬롯 종료를 강제한다는 증거가 아니다. 해당 검증 전 §8~9의 결정론·FFI는 TT가 선언된 범위에서 실행한다는 조건부 설명이다. CBS Event/Job 계약은 [DDR-008](DDR-008-event-driven-workload-support.md)의 별도 개정안을 참조한다.
+>
+> **2026-12-02 보충 ([DDR-009](DDR-009-data-driven-workload.md) Phase 0, Project Leader 승인):** `009` Data-Driven Workload Phase 0에서는 L1=TT / L2=CBS 단일 메커니즘 매핑을 유지하면서, 단일 워크로드 내 Task 단위 `optional TemporalClass temporal_class = 12` override(명시적 `TEMPORAL_PERIODIC = 0` → L1 TT, 부재 시 `SchedInfo.temporal_class` 상속)를 허용한다. L1→L1 DAG 간선에 대해서는 `place_tt_slots()`에 `(topo_rank, deadline_us, workload_id, task_id)` 정렬과 매칭 occurrence `k`별 선행 하한 `min_start(k) = max(frame_start(k), max_placed_l1_pred_end(k))` 및 `offset(succ, k) >= offset(pred, k) + duration(pred, k)` 검증을 적용한다(비-DAG Task는 `topo_rank == 0`으로 기존 DM 회귀 `0`).
 
 ---
 

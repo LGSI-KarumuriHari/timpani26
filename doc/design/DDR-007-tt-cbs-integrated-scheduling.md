@@ -10,6 +10,8 @@ SPDX-License-Identifier: MIT
 **Authors:** Human (Lead Architect) + AI
 
 > **2026-11-13 Supplement:** The requirement for TT slot-end enforcement from [Weekly 2026-11-12](https://github.com/eclipse-timpani/timpani26/discussions/4) is managed in §4.3.1. The TT_END in the existing §4.3 is a target design sketch, and it is not evidence that the current implementation enforces slot termination. Before that verification, the determinism and FFI in §8~9 are conditional statements that TT runs within the declared range. For the CBS Event/Job contract, see the separate revision proposal of [DDR-008](DDR-008-event-driven-workload-support.md).
+>
+> **2026-12-02 Supplement ([DDR-009](DDR-009-data-driven-workload.md) Phase 0, Project Leader Approved):** Within a single workload, `009` Data-Driven Workload Phase 0 permits per-task `optional TemporalClass temporal_class = 12` override (explicit `TEMPORAL_PERIODIC = 0` → L1 TT; absent → inherit `SchedInfo.temporal_class`) so L1 TT and L2 CBS tasks may coexist in one DAG without changing the L1=TT / L2=CBS mechanism mapping. For L1→L1 DAG edges, `place_tt_slots()` applies `(topo_rank, deadline_us, workload_id, task_id)` ordering with per-occurrence predecessor bounds `min_start(k) = max(frame_start(k), max_placed_l1_pred_end(k))` and per-occurrence verification `offset(succ, k) >= offset(pred, k) + duration(pred, k)` (`topo_rank == 0` for non-DAG tasks, zero DM regression).
 
 ---
 

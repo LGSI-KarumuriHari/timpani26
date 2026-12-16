@@ -5,9 +5,11 @@ SPDX-License-Identifier: MIT
 
 # DDR-001: TIMPANI Workload Model
 
-**Date:** 2026-04-06 (Last Updated: 2026-06-15)
+**Date:** 2026-04-06 (Last Updated: 2026-12-02)
 **Status:** Accepted
 **Author:** Human (Lead Architect) + AI
+
+> **2026-12-02 Supplement ([DDR-009](DDR-009-data-driven-workload.md) Phase 0, Project Leader Approved):** Workload-level classification (`SchedInfo.temporal_class`) remains the default, while `009` Data-Driven Workload Phase 0 permits per-task `optional TemporalClass temporal_class = 12` override (`protoc >= 3.15`) within a single workload (explicit `TEMPORAL_PERIODIC = 0` selects L1; only an absent field inherits the workload default). Single-node binding and workload-level cgroup/partition ownership remain unchanged.
 
 ---
 

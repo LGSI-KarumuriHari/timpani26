@@ -5,9 +5,11 @@ SPDX-License-Identifier: MIT
 
 # DDR-004: TIMPANI-O Resource Allocation Algorithm
 
-**Date:** 2026-04-24 (Last Updated: 2026-06-15)
+**Date:** 2026-04-24 (Last Updated: 2026-12-02)
 **Status:** Accepted
 **Author:** Human (Lead Architect) + AI
+
+> **2026-12-02 Supplement ([DDR-009](DDR-009-data-driven-workload.md) Phase 0, Project Leader Approved):** For L1→L1 Data-Driven DAG edges, `GlobalScheduler::place_tt_slots()` extends DM ordering to `(topo_rank, deadline_us, workload_id, task_id)` and scopes predecessor bounds to each matching activation ordinal (occurrence `k` within the hyperperiod): `min_start(k) = max(frame_start(k), max_placed_l1_pred_end(k))` (where `max_placed_l1_pred_end(k) = max_{pred} placed_end[pred][k]`), followed by per-occurrence verification `offset(succ, k) >= offset(pred, k) + duration(pred, k)` (`InfeasibleReason::TtSlotConflict` on violation). Non-DAG tasks all have `topo_rank == 0`, preserving existing DM placement with zero regression.
 
 ---
 
