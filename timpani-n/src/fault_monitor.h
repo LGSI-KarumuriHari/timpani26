@@ -3,13 +3,15 @@
 
 #pragma once
 
-#include "bpf/maps.h"
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
 #include <utility>
+
+#include "bpf/maps.h"
+#include "dmiss_report_gate.h"
 
 namespace timpani {
 namespace node {
@@ -41,7 +43,8 @@ public:
      * Called when a new schedule table is received from O.
      * Key: (workload_id_hash, task_id_hash), Value: max allowed dmiss count.
      * When a task's cumulative dmiss exceeds its current_limit, the fault
-     * callback is invoked for the workload (workload-level policy).
+     * callback is invoked for the workload (workload-level policy): once
+     * per workload, decided by the DmissReportGate.
      */
     void update_current_limits(
         const std::map<std::pair<uint64_t, uint64_t>, uint32_t>& limits);
@@ -54,7 +57,18 @@ public:
      */
     void clear_state();
 
-private:
+    /**
+     * @brief Share the once-per-workload DMISS decision with the L2 path.
+     *
+     * Call before start(). The gate is not owned and must outlive this
+     * object; without a call FaultMonitor uses a gate of its own. A
+     * workload that an L2 source already reported is then not reported
+     * again by a TT task, and the other way round. clear_state() resets
+     * the gate.
+     */
+    void set_dmiss_gate(DmissReportGate* gate);
+
+  private:
     void poll_loop();
     static int ring_buf_callback(void* ctx, void* data, size_t len);
 
@@ -71,7 +85,8 @@ private:
 
     /// Tracks which workloads have already been reported as exceeding the
     /// threshold, preventing duplicate fault reports for the same workload.
-    std::map<uint64_t, bool> workload_reported_;
+    DmissReportGate own_gate_;
+    DmissReportGate* gate_ = &own_gate_;
 
     std::mutex dmiss_mutex_;
 };

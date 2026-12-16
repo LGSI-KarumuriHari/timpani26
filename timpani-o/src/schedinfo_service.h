@@ -136,8 +136,20 @@ class SchedInfoServiceImpl final : public SchedInfoService::Service
     std::vector<ClassifiedTask> ConvertToClassifiedTasks(
         const SchedInfo* request, Mechanism mechanism);
 
-    // Regenerate schedule tables for all workloads on every target node
-    bool RegenerateAllSchedules(std::string& error_detail);
+    // Regenerate schedule tables for all workloads on every target node.
+    // Tables are replaced only on success; on failure `error` names the
+    // reason, the CPU and the task when known.
+    bool RegenerateAllSchedules(InfeasibleError& error);
+
+    // Admission steps of AddSchedInfo (FR-O-003, FR-O-005).
+    static std::optional<InfeasibleError> ResolveWorkloadNode(
+        const SchedInfo& request, std::string& node_id);
+    std::optional<InfeasibleError> FindNodeNameClash(
+        const SchedInfo& request, const std::string& node_id) const;
+    bool StoreAndRegenerate(const std::string& workload_id,
+                            const std::string& node_id,
+                            std::vector<ClassifiedTask> tasks,
+                            InfeasibleError& error);
 
     // Per-workload classified tasks: workload_id → (node_id, tasks).
     // A workload is bound to exactly one node (DDR-001).

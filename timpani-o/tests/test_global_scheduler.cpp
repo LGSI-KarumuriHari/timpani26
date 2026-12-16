@@ -5,9 +5,12 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <map>
 #include <memory>
 #include <set>
+#include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -1077,4 +1080,190 @@ TEST_F(GlobalSchedulerTest,
     ASSERT_FALSE(IsSuccess(result));
     EXPECT_EQ(GetError(result).reason, InfeasibleReason::UtilizationExceeded);
     EXPECT_EQ(GetError(result).task_id, "cbs_fail");
+}
+
+// ─── 008 P1: L2 per-CPU cap, shared-CPU bound, reject reason codes ──────────
+
+namespace {
+
+static_assert(GlobalScheduler::MAX_L2_PER_CPU == 16,
+              "must equal PROMOTE_BUDGET in timpani-n/src/bpf/timpani.bpf.c");
+
+// Small L2 tasks, so the per-CPU count and not utilization decides.
+constexpr uint32_t kSmallL2PeriodUs = 100000;
+constexpr uint32_t kSmallL2WcetUs = 100;
+
+std::vector<ClassifiedTask> MakeSmallL2Tasks(size_t count)
+{
+    std::vector<ClassifiedTask> tasks;
+    for (size_t i = 0; i < count; ++i) {
+        ClassifiedTask t;
+        t.workload_id = "wl_l2_" + std::to_string(i);
+        t.task_id = "l2_" + std::to_string(i);
+        t.mechanism = Mechanism::CBS;
+        t.period_us = kSmallL2PeriodUs;
+        t.wcet_us = kSmallL2WcetUs;
+        t.deadline_us = kSmallL2PeriodUs;
+        tasks.push_back(t);
+    }
+    return tasks;
+}
+
+std::map<uint32_t, int> CbsEntriesPerCpu(
+    const timpani::node::v1::HierarchicalScheduleTable& table)
+{
+    std::map<uint32_t, int> per_cpu;
+    for (const auto& part : table.partitions()) {
+        for (const auto& layer : part.layers()) {
+            for (uint32_t cpu : part.cpuset().cpus()) {
+                per_cpu[cpu] += layer.cbs_entries_size();
+            }
+        }
+    }
+    return per_cpu;
+}
+
+}  // namespace
+
+TEST_F(GlobalSchedulerTest, SixteenL2TasksOnOneCpuAreAccepted)
+{
+    // Arrange
+    SetAvailableCpus("node1", {2});
+    const auto tasks = MakeSmallL2Tasks(GlobalScheduler::MAX_L2_PER_CPU);
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert
+    ASSERT_TRUE(IsSuccess(result));
+    EXPECT_EQ(CbsEntriesPerCpu(GetTable(result))[2],
+              static_cast<int>(GlobalScheduler::MAX_L2_PER_CPU));
+}
+
+TEST_F(GlobalSchedulerTest, SeventeenthL2TaskOnOneCpuIsRejectedAsNoCbsCpu)
+{
+    // Arrange
+    SetAvailableCpus("node1", {2});
+    const auto tasks = MakeSmallL2Tasks(GlobalScheduler::MAX_L2_PER_CPU + 1);
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert
+    ASSERT_FALSE(IsSuccess(result));
+    EXPECT_EQ(GetError(result).reason, InfeasibleReason::NoCbsCpu);
+    EXPECT_FALSE(GetError(result).task_id.empty());
+    EXPECT_STREQ(infeasible_reason_code(GetError(result).reason), "NO_CPU");
+}
+
+TEST_F(GlobalSchedulerTest, ThirtyTwoL2TasksOnTwoCpusAreAccepted)
+{
+    // Arrange
+    SetAvailableCpus("node1", {2, 3});
+    const auto tasks = MakeSmallL2Tasks(2 * GlobalScheduler::MAX_L2_PER_CPU);
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert
+    ASSERT_TRUE(IsSuccess(result));
+    const auto per_cpu = CbsEntriesPerCpu(GetTable(result));
+    EXPECT_EQ(per_cpu.at(2), static_cast<int>(GlobalScheduler::MAX_L2_PER_CPU));
+    EXPECT_EQ(per_cpu.at(3), static_cast<int>(GlobalScheduler::MAX_L2_PER_CPU));
+}
+
+TEST_F(GlobalSchedulerTest, ThirtyThreeL2TasksOnTwoCpusAreRejectedAsNoCbsCpu)
+{
+    // Arrange
+    SetAvailableCpus("node1", {2, 3});
+    const auto tasks =
+        MakeSmallL2Tasks(2 * GlobalScheduler::MAX_L2_PER_CPU + 1);
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert
+    ASSERT_FALSE(IsSuccess(result));
+    EXPECT_EQ(GetError(result).reason, InfeasibleReason::NoCbsCpu);
+}
+
+// The reject threshold is U_BOUND minus U_OVERHEAD, not U_BOUND itself.
+class SharedCpuBoundTest : public GlobalSchedulerTest
+{
+  protected:
+    static constexpr uint32_t kTtPeriodUs = 20000;
+    static constexpr uint32_t kTtWcetUs = 2000;
+    static constexpr uint32_t kL2PeriodUs = 18000;
+
+    // Largest L2 share that still fits next to the TT task.
+    static double L2Room()
+    {
+        const double u_tt = static_cast<double>(kTtWcetUs) / kTtPeriodUs;
+        return GlobalScheduler::U_BOUND - GlobalScheduler::U_OVERHEAD - u_tt;
+    }
+
+    ScheduleResult ScheduleWithL2Wcet(uint32_t l2_wcet_us)
+    {
+        SetAvailableCpus("node1", {2});
+        std::vector<ClassifiedTask> tasks = {
+            MakeTtTask("wl_tt", "tt_task", kTtPeriodUs, kTtWcetUs),
+            MakeCbsTask("wl_cbs", "cbs_task", kL2PeriodUs, l2_wcet_us),
+        };
+        return scheduler_->generate_schedule("node1", tasks);
+    }
+};
+
+TEST_F(SharedCpuBoundTest, TtPlusL2JustBelowEffectiveBoundIsAccepted)
+{
+    // Arrange
+    const auto wcet =
+        static_cast<uint32_t>(std::floor(L2Room() * kL2PeriodUs)) - 1;
+
+    // Act
+    auto result = ScheduleWithL2Wcet(wcet);
+
+    // Assert
+    EXPECT_TRUE(IsSuccess(result));
+}
+
+TEST_F(SharedCpuBoundTest, TtPlusL2AboveEffectiveBoundIsUtilExceeded)
+{
+    // Arrange: still below U_BOUND alone, so the overhead term decides.
+    const auto wcet =
+        static_cast<uint32_t>(std::ceil(L2Room() * kL2PeriodUs)) + 1;
+    const double u_sum = static_cast<double>(kTtWcetUs) / kTtPeriodUs +
+                         static_cast<double>(wcet) / kL2PeriodUs;
+    ASSERT_LT(u_sum, GlobalScheduler::U_BOUND);
+
+    // Act
+    auto result = ScheduleWithL2Wcet(wcet);
+
+    // Assert
+    ASSERT_FALSE(IsSuccess(result));
+    EXPECT_EQ(GetError(result).reason, InfeasibleReason::UtilizationExceeded);
+    EXPECT_STREQ(infeasible_reason_code(GetError(result).reason),
+                 "UTIL_EXCEEDED");
+}
+
+TEST(InfeasibleReasonCodeTest, MapsEveryReasonToItsLld008Code)
+{
+    // Arrange: one row per enumerator; a new enumerator needs a row here.
+    const std::vector<std::pair<InfeasibleReason, std::string>> rows = {
+        {InfeasibleReason::ParamInvalid, "PARAM_INVALID"},
+        {InfeasibleReason::NonHarmonicPeriod, "NON_HARMONIC"},
+        {InfeasibleReason::TtSlotConflict, "NO_CPU"},
+        {InfeasibleReason::NoCbsBandwidth, "UTIL_EXCEEDED"},
+        {InfeasibleReason::SafetyCbsExceeded, "UTIL_EXCEEDED"},
+        {InfeasibleReason::NoCbsCpu, "NO_CPU"},
+        {InfeasibleReason::UtilizationExceeded, "UTIL_EXCEEDED"},
+        {InfeasibleReason::TtSlotCapacityExceeded, "NO_CPU"},
+    };
+
+    for (const auto& [reason, expected] : rows) {
+        // Act
+        const std::string code = infeasible_reason_code(reason);
+
+        // Assert
+        EXPECT_EQ(code, expected) << static_cast<int>(reason);
+    }
 }

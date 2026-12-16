@@ -4,14 +4,40 @@
 #include "node_client.h"
 
 #include <sys/utsname.h>
+#include <time.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstdint>
+#include <cstring>
 #include <iostream>
+
+#include "../fault_identity.h"
 
 namespace timpani {
 namespace node {
 
 using namespace timpani::node::v1;
+
+namespace {
+
+constexpr uint64_t NS_PER_SEC = 1000000000ULL;
+
+// Wall clock, so the time can be set against the logs of timpani-o and
+// Pullpiri on other hosts. 0 (field unset) if the clock cannot be read.
+uint64_t wall_clock_now_ns()
+{
+    struct timespec ts = {};
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        std::cerr << "[NodeClient] clock_gettime(CLOCK_REALTIME) failed: "
+                  << std::strerror(errno) << std::endl;
+        return 0;
+    }
+    return static_cast<uint64_t>(ts.tv_sec) * NS_PER_SEC +
+           static_cast<uint64_t>(ts.tv_nsec);
+}
+
+}  // namespace
 
 NodeClient::NodeClient(const std::string& server_address,
                        const std::string& node_id_override)
@@ -148,7 +174,10 @@ void NodeClient::send_fault(const FaultInfo& fault)
     if (!connected_) return;
     NodeEvent event;
     event.set_node_id(node_id_);
-    *event.mutable_fault() = fault;
+    FaultInfo* out = event.mutable_fault();
+    *out = fault;
+    // A caller's own values win; the report must still say where and when.
+    fill_fault_identity(*out, node_id_, wall_clock_now_ns());
     std::lock_guard<std::mutex> lock(write_mutex_);
     if (stream_) stream_->Write(event);
 }

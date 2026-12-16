@@ -3,18 +3,20 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include <gtest/gtest.h>
 #include <grpcpp/grpcpp.h>
-#include <thread>
+#include <gtest/gtest.h>
+
 #include <chrono>
 #include <memory>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
+#include <thread>
 
-#include "../src/tlog.h"
-#include "../src/schedinfo_service.h"
 #include "../src/node_config.h"
+#include "../src/schedinfo_service.h"
+#include "../src/tlog.h"
 
 using grpc::Channel;
 using grpc::ClientContext;
@@ -355,6 +357,423 @@ TEST_F(SchedInfoServiceTest, RemovingWorkloadKeepsOtherNodes) {
     EXPECT_EQ(tables.at("nodeA").partitions_size(), 0);
     EXPECT_EQ(TableTaskIds(tables.at("nodeB")),
               std::set<std::string>({"b_task"}));
+}
+
+// ─── 008 P1: SPORADIC (L2) admission ────────────────────────────────────────
+
+namespace {
+
+// Design values of cbs_task (HLD-008 section 8.4).
+constexpr int32_t kL2PeriodUs = 18000;
+constexpr int32_t kL2RuntimeUs = 2000;
+constexpr int32_t kL2DeadlineUs = 5000;
+constexpr int32_t kL2MaxDmiss = 2;
+constexpr int kL2CpuId = 2;
+
+// main() turns logging off; the reject line is the only reason channel in
+// P1, so the tests read it.
+class LogCapture
+{
+  public:
+    LogCapture() : previous_level_(Logger::GetInstance().GetLogLevel())
+    {
+        Logger::GetInstance().SetLogLevel(LogLevel::ERROR);
+        Logger::GetInstance().SetOutputStream(out_);
+    }
+    ~LogCapture()
+    {
+        Logger::GetInstance().SetOutputStream(std::cout);
+        Logger::GetInstance().SetLogLevel(previous_level_);
+    }
+    std::string Text() const { return out_.str(); }
+
+  private:
+    std::ostringstream out_;
+    LogLevel previous_level_;
+};
+
+std::string RejectLine(const std::string& code, const std::string& workload,
+                       const std::string& node, const std::string& task)
+{
+    return "reason=" + code + " workload=" + workload + " node=" + node +
+           " task=" + task + " detail=";
+}
+
+const timpani::node::v1::CbsConfig* FindCbsEntry(const ScheduleTableMap& tables,
+                                                 const std::string& node,
+                                                 const std::string& task)
+{
+    auto it = tables.find(node);
+    if (it == tables.end()) return nullptr;
+    for (const auto& part : it->second.partitions()) {
+        for (const auto& layer : part.layers()) {
+            for (const auto& entry : layer.cbs_entries()) {
+                if (entry.task_id() == task) return &entry;
+            }
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+class SporadicAdmissionTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        auto config = std::make_shared<NodeConfigManager>();
+        NodeConfig node;
+        node.name = "node1";
+        node.available_cpus = {kL2CpuId};
+        config->AddNodeConfig(node);
+        service_ = std::make_unique<SchedInfoServiceImpl>(config);
+    }
+
+    static SchedInfo MakeL2Workload(const std::string& workload_id,
+                                    const std::string& name = "cbs_task",
+                                    const std::string& node_id = "node1")
+    {
+        SchedInfo info;
+        info.set_workload_id(workload_id);
+        info.set_temporal_class(schedinfo::v1::TEMPORAL_SPORADIC);
+        AddL2Task(info, name, node_id);
+        return info;
+    }
+
+    static TaskInfo* AddL2Task(SchedInfo& info, const std::string& name,
+                               const std::string& node_id = "node1")
+    {
+        TaskInfo* task = info.add_tasks();
+        task->set_name(name);
+        task->set_policy(SchedPolicy::FIFO);
+        task->set_period(kL2PeriodUs);
+        task->set_runtime(kL2RuntimeUs);
+        task->set_deadline(kL2DeadlineUs);
+        task->set_max_dmiss(kL2MaxDmiss);
+        task->set_node_id(node_id);
+        return task;
+    }
+
+    int Submit(const SchedInfo& info)
+    {
+        Response reply;
+        grpc::ServerContext context;
+        EXPECT_TRUE(service_->AddSchedInfo(&context, &info, &reply).ok());
+        return reply.status();
+    }
+
+    // Submits a workload that must be rejected and returns the log text.
+    std::string SubmitRejected(const SchedInfo& info)
+    {
+        LogCapture capture;
+        EXPECT_EQ(Submit(info), -1) << info.workload_id();
+        return capture.Text();
+    }
+
+    void ExpectParamInvalid(const SchedInfo& info, const std::string& task)
+    {
+        const std::string log = SubmitRejected(info);
+        EXPECT_NE(log.find(RejectLine("PARAM_INVALID", info.workload_id(),
+                                      "node1", task)),
+                  std::string::npos)
+            << log;
+        const auto tables = service_->GetScheduleTables();
+        EXPECT_EQ(FindCbsEntry(tables, "node1", task), nullptr);
+    }
+
+    std::unique_ptr<SchedInfoServiceImpl> service_;
+};
+
+TEST_F(SporadicAdmissionTest, AcceptsDesignValues)
+{
+    // Arrange
+    const SchedInfo wl = MakeL2Workload("wl_cbs");
+
+    // Act
+    const int status = Submit(wl);
+
+    // Assert
+    ASSERT_EQ(status, 0);
+    const auto tables = service_->GetScheduleTables();
+    const auto* entry = FindCbsEntry(tables, "node1", "cbs_task");
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(entry->period_us(), static_cast<uint32_t>(kL2PeriodUs));
+    EXPECT_EQ(entry->budget_us(), static_cast<uint32_t>(kL2RuntimeUs));
+    EXPECT_EQ(entry->deadline_us(), static_cast<uint32_t>(kL2DeadlineUs));
+    EXPECT_EQ(entry->current_limit(), static_cast<uint32_t>(kL2MaxDmiss));
+}
+
+TEST_F(SporadicAdmissionTest, AcceptsDeadlineZeroAsPeriod)
+{
+    // Arrange
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_deadline(0);
+
+    // Act
+    const int status = Submit(wl);
+
+    // Assert
+    ASSERT_EQ(status, 0);
+    const auto tables = service_->GetScheduleTables();
+    const auto* entry = FindCbsEntry(tables, "node1", "cbs_task");
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(entry->deadline_us(), static_cast<uint32_t>(kL2PeriodUs));
+}
+
+TEST_F(SporadicAdmissionTest, AcceptsMaxDmissZeroAsLogOnly)
+{
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_max_dmiss(0);
+
+    EXPECT_EQ(Submit(wl), 0);
+}
+
+TEST_F(SporadicAdmissionTest, AcceptsFifteenByteName)
+{
+    const SchedInfo wl = MakeL2Workload("wl_cbs", std::string(15, 'n'));
+
+    EXPECT_EQ(Submit(wl), 0);
+}
+
+TEST_F(SporadicAdmissionTest, RejectsPeriodZero)
+{
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_period(0);
+
+    ExpectParamInvalid(wl, "cbs_task");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsNegativePeriod)
+{
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_period(-kL2PeriodUs);
+
+    ExpectParamInvalid(wl, "cbs_task");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsRuntimeZero)
+{
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_runtime(0);
+
+    ExpectParamInvalid(wl, "cbs_task");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsNegativeDeadline)
+{
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_deadline(-1);
+
+    ExpectParamInvalid(wl, "cbs_task");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsNegativeMaxDmiss)
+{
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_max_dmiss(-1);
+
+    ExpectParamInvalid(wl, "cbs_task");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsRuntimeAboveDeadline)
+{
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_runtime(kL2DeadlineUs + 1);
+
+    ExpectParamInvalid(wl, "cbs_task");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsRuntimeAbovePeriodWhenDeadlineIsZero)
+{
+    // Deadline 0 means deadline = period, so runtime is checked against it.
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_deadline(0);
+    wl.mutable_tasks(0)->set_runtime(kL2PeriodUs + 1);
+
+    ExpectParamInvalid(wl, "cbs_task");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsDeadlineAbovePeriod)
+{
+    // P1: the period is the MIT, and D > MIT is not supported.
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    wl.mutable_tasks(0)->set_deadline(kL2PeriodUs + 1);
+
+    ExpectParamInvalid(wl, "cbs_task");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsEmptyName)
+{
+    const SchedInfo wl = MakeL2Workload("wl_cbs", "");
+
+    ExpectParamInvalid(wl, "-");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsSixteenByteName)
+{
+    const std::string name(16, 'n');
+    const SchedInfo wl = MakeL2Workload("wl_cbs", name);
+
+    ExpectParamInvalid(wl, name);
+}
+
+TEST_F(SporadicAdmissionTest, RejectsDuplicateNameInsideRequest)
+{
+    SchedInfo wl = MakeL2Workload("wl_cbs");
+    AddL2Task(wl, "cbs_task");
+
+    ExpectParamInvalid(wl, "cbs_task");
+}
+
+TEST_F(SporadicAdmissionTest, RejectsNameOfStoredTtTaskOnSameNode)
+{
+    // Arrange
+    SchedInfo tt;
+    tt.set_workload_id("wl_tt");
+    AddTtTask(tt, "cbs_task", "node1", 20000);
+    ASSERT_EQ(Submit(tt), 0);
+    const auto before = service_->GetScheduleTables();
+
+    // Act and Assert
+    ExpectParamInvalid(MakeL2Workload("wl_cbs"), "cbs_task");
+    EXPECT_EQ(service_->GetScheduleTables().at("node1").SerializeAsString(),
+              before.at("node1").SerializeAsString());
+}
+
+TEST_F(SporadicAdmissionTest, RejectsNameOfStoredL2TaskOnSameNode)
+{
+    ASSERT_EQ(Submit(MakeL2Workload("wl_first")), 0);
+
+    const std::string log = SubmitRejected(MakeL2Workload("wl_second"));
+
+    EXPECT_NE(
+        log.find(RejectLine("PARAM_INVALID", "wl_second", "node1", "cbs_task")),
+        std::string::npos)
+        << log;
+}
+
+TEST_F(SporadicAdmissionTest, AcceptsSameNameOnAnotherNode)
+{
+    ASSERT_EQ(Submit(MakeL2Workload("wl_a", "cbs_task", "node1")), 0);
+
+    EXPECT_EQ(Submit(MakeL2Workload("wl_b", "cbs_task", "node2")), 0);
+}
+
+TEST_F(SporadicAdmissionTest, UpdateOfSameWorkloadIsNotADuplicate)
+{
+    // Arrange
+    ASSERT_EQ(Submit(MakeL2Workload("wl_cbs")), 0);
+    SchedInfo update = MakeL2Workload("wl_cbs");
+    update.mutable_tasks(0)->set_runtime(kL2RuntimeUs + 1000);
+
+    // Act
+    const int status = Submit(update);
+
+    // Assert
+    ASSERT_EQ(status, 0);
+    const auto tables = service_->GetScheduleTables();
+    const auto* entry = FindCbsEntry(tables, "node1", "cbs_task");
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(entry->budget_us(), static_cast<uint32_t>(kL2RuntimeUs + 1000));
+}
+
+TEST_F(SporadicAdmissionTest, RejectedUpdateKeepsPreviousEntryAndTables)
+{
+    // Arrange: an update whose share alone is above the per-CPU bound.
+    ASSERT_EQ(Submit(MakeL2Workload("wl_cbs")), 0);
+    bool changed = false;
+    const auto before = service_->GetScheduleTables(&changed);
+    ASSERT_TRUE(changed);
+    SchedInfo update = MakeL2Workload("wl_cbs");
+    update.mutable_tasks(0)->set_runtime(kL2PeriodUs - 1000);
+    update.mutable_tasks(0)->set_deadline(kL2PeriodUs);
+
+    // Act
+    const std::string log = SubmitRejected(update);
+
+    // Assert: same tables, no change flag, reason from the scheduler
+    EXPECT_NE(
+        log.find(RejectLine("UTIL_EXCEEDED", "wl_cbs", "node1", "cbs_task")),
+        std::string::npos)
+        << log;
+    const auto after = service_->GetScheduleTables(&changed);
+    EXPECT_FALSE(changed);
+    EXPECT_EQ(after.at("node1").SerializeAsString(),
+              before.at("node1").SerializeAsString());
+
+    // The stored previous version survives the next regeneration.
+    SchedInfo other;
+    other.set_workload_id("wl_tt");
+    AddTtTask(other, "tt_task", "node1", 20000);
+    ASSERT_EQ(Submit(other), 0);
+    const auto tables = service_->GetScheduleTables();
+    const auto* entry = FindCbsEntry(tables, "node1", "cbs_task");
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(entry->budget_us(), static_cast<uint32_t>(kL2RuntimeUs));
+}
+
+TEST_F(SporadicAdmissionTest, RejectedNewWorkloadLeavesNoEntry)
+{
+    // Arrange
+    SchedInfo tt;
+    tt.set_workload_id("wl_tt");
+    AddTtTask(tt, "tt_task", "node1", 20000);
+    ASSERT_EQ(Submit(tt), 0);
+    const auto before = service_->GetScheduleTables();
+    SchedInfo big = MakeL2Workload("wl_big", "big_task");
+    big.mutable_tasks(0)->set_runtime(kL2PeriodUs - 1000);
+    big.mutable_tasks(0)->set_deadline(kL2PeriodUs);
+
+    // Act
+    const std::string log = SubmitRejected(big);
+
+    // Assert
+    EXPECT_NE(
+        log.find(RejectLine("UTIL_EXCEEDED", "wl_big", "node1", "big_task")),
+        std::string::npos)
+        << log;
+    EXPECT_EQ(service_->GetScheduleTables().at("node1").SerializeAsString(),
+              before.at("node1").SerializeAsString());
+
+    // A later accepted workload does not bring the rejected one back.
+    ASSERT_EQ(Submit(MakeL2Workload("wl_cbs")), 0);
+    const auto tables = service_->GetScheduleTables();
+    EXPECT_NE(FindCbsEntry(tables, "node1", "cbs_task"), nullptr);
+    EXPECT_EQ(FindCbsEntry(tables, "node1", "big_task"), nullptr);
+}
+
+TEST_F(SporadicAdmissionTest, RejectLineDoesNotNameATaskOfAnotherWorkload)
+{
+    // Arrange: worst-fit decreasing places the new big task first, so the
+    // stored small task is the one that no longer fits.
+    SchedInfo small = MakeL2Workload("wl_small", "small_task");
+    small.mutable_tasks(0)->set_runtime(kL2PeriodUs / 3);
+    small.mutable_tasks(0)->set_deadline(kL2PeriodUs);
+    ASSERT_EQ(Submit(small), 0);
+    SchedInfo big = MakeL2Workload("wl_big", "big_task");
+    big.mutable_tasks(0)->set_runtime(kL2PeriodUs * 2 / 3);
+    big.mutable_tasks(0)->set_deadline(kL2PeriodUs);
+
+    // Act
+    const std::string log = SubmitRejected(big);
+
+    // Assert
+    EXPECT_NE(log.find(RejectLine("UTIL_EXCEEDED", "wl_big", "node1", "-")),
+              std::string::npos)
+        << log;
+}
+
+TEST_F(SporadicAdmissionTest, WorkloadSpanningNodesLogsParamInvalid)
+{
+    SchedInfo wl = MakeL2Workload("wl_span");
+    AddL2Task(wl, "other_task", "node2");
+
+    const std::string log = SubmitRejected(wl);
+
+    EXPECT_NE(log.find(RejectLine("PARAM_INVALID", "wl_span", "-", "-")),
+              std::string::npos)
+        << log;
 }
 
 // Tests for SchedInfoServer

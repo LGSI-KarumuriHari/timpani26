@@ -423,6 +423,33 @@ TEST_F(OrchestratorServiceTest, NodeStreamLeavesCountZeroWhenNodeDidNotSetIt)
     EXPECT_EQ(forwarded_faults[0].cumulative_dmiss(), 4U);
 }
 
+TEST_F(OrchestratorServiceTest, FaultLogLineCarriesNodeDetectionTime)
+{
+    // Arrange: P1 has no proto field for it towards Pullpiri, so the log
+    // line is where the node detection time is kept.
+    constexpr uint64_t kNodeTimeNs = 1234567890123ULL;
+    ConnectNode();
+    timpani::node::v1::NodeEvent event;
+    auto* fault = event.mutable_fault();
+    fault->set_workload_id("workload-1");
+    fault->set_task_id("task-1");
+    fault->set_fault_type(timpani::node::v1::FaultType::BUDGET_EXCEED);
+    fault->set_timestamp_ns(kNodeTimeNs);
+
+    // Act
+    testing::internal::CaptureStderr();
+    const bool written = stream_->Write(event);
+    const bool forwarded = WaitForFaultCount(1);
+    const std::string log = testing::internal::GetCapturedStderr();
+
+    // Assert
+    ASSERT_TRUE(written);
+    ASSERT_TRUE(forwarded);
+    EXPECT_NE(log.find("node_time_ns=" + std::to_string(kNodeTimeNs)),
+              std::string::npos)
+        << log;
+}
+
 TEST_F(OrchestratorServiceTest,
        NodeStreamForwardsValueUnknownToThisBuildAsUnknown)
 {

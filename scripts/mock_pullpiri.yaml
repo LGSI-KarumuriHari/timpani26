@@ -22,7 +22,7 @@ workloads:
         priority: 18
         policy: FIFO
         cpu_affinity: 0x1
-        period: 20000
+        period: 18000
         runtime: 2000
         deadline: 5000
         release_time: 0

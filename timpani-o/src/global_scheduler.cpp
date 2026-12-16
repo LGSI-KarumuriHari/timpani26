@@ -408,6 +408,7 @@ bool GlobalScheduler::assign_cpus(const std::string& node_id,
             return ua > ub;  // decreasing
         });
 
+    std::map<int, size_t> l2_count;
     for (size_t idx : cbs_indices) {
         double us = (cbs_tasks[idx].period_us > 0)
             ? static_cast<double>(cbs_tasks[idx].wcet_us) / cbs_tasks[idx].period_us
@@ -416,8 +417,12 @@ bool GlobalScheduler::assign_cpus(const std::string& node_id,
         // Find CPU with the most residual capacity (worst-fit)
         int best_cpu = -1;
         double best_residual = -1.0;
+        bool has_cpu_below_cap = false;
 
         for (int cpu : available_cpus) {
+            // A CPU past the BPF scan limit could leave a due server unseen.
+            if (l2_count[cpu] >= MAX_L2_PER_CPU) continue;
+            has_cpu_below_cap = true;
             double residual = available_cbs_bandwidth(cpu_schedules[cpu].u_tt,
                                                       cpu_schedules[cpu].u_cbs);
             if (is_utilization_admissible(cpu_schedules[cpu].u_tt,
@@ -426,6 +431,18 @@ bool GlobalScheduler::assign_cpus(const std::string& node_id,
                 best_residual = residual;
                 best_cpu = cpu;
             }
+        }
+
+        if (!has_cpu_below_cap) {
+            error = InfeasibleError(
+                InfeasibleReason::NoCbsCpu,
+                available_cpus.size() == 1 ? available_cpus[0] : -1,
+                cbs_tasks[idx].task_id,
+                "Every CPU already holds " + std::to_string(MAX_L2_PER_CPU) +
+                    " L2 tasks; no CPU for CBS task '" +
+                    cbs_tasks[idx].task_id + "'");
+            TLOG_ERROR(error.details);
+            return false;
         }
 
         if (best_cpu < 0) {
@@ -441,6 +458,7 @@ bool GlobalScheduler::assign_cpus(const std::string& node_id,
 
         cbs_tasks[idx].assigned_cpu = best_cpu;
         cpu_schedules[best_cpu].u_cbs += us;
+        ++l2_count[best_cpu];
 
         TLOG_INFO("  CBS task '", cbs_tasks[idx].task_id, "' → CPU ", best_cpu,
                   " (U_s=", us, ", residual=", best_residual - us, ")");

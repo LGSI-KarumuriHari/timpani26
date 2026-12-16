@@ -142,7 +142,8 @@ void OrchestratorServiceImpl::handle_fault_info(const FaultInfo& fault, Connecte
               << " task=" << fault.task_id() << " type=" << fault.fault_type()
               << " count=" << fault.count()
               << " dmiss_count=" << fault.dmiss_count()
-              << " current_limit=" << fault.current_limit() << std::endl;
+              << " current_limit=" << fault.current_limit()
+              << " node_time_ns=" << fault.timestamp_ns() << std::endl;
 
     std::string workload_id = fault.workload_id();
     if (workload_id.empty()) {

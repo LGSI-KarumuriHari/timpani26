@@ -9,6 +9,86 @@
 #include "tlog.h"
 #include "schedinfo_service.h"
 
+namespace {
+
+// Linux comm limit (TASK_COMM_LEN - 1): TIMPANI-N finds the worker by name.
+constexpr size_t MAX_TASK_ID_LEN = 15;
+constexpr const char* NO_VALUE = "-";
+
+InfeasibleError ParamInvalid(const std::string& task, const std::string& detail)
+{
+    return InfeasibleError(InfeasibleReason::ParamInvalid, -1, task, detail);
+}
+
+// FR-O-003 for one L2 task. P1 has no MIT field: the period is the MIT.
+std::optional<InfeasibleError> ValidateL2Task(const TaskInfo& task)
+{
+    const std::string& name = task.name();
+    if (name.empty() || name.size() > MAX_TASK_ID_LEN) {
+        return ParamInvalid(name, "task name must be 1..15 bytes");
+    }
+    if (task.period() <= 0) {
+        return ParamInvalid(name, "period (MIT) must be > 0");
+    }
+    if (task.runtime() <= 0) {
+        return ParamInvalid(name, "runtime must be > 0");
+    }
+    if (task.deadline() < 0 || task.max_dmiss() < 0) {
+        return ParamInvalid(name, "deadline and max_dmiss must be >= 0");
+    }
+    const int32_t deadline =
+        task.deadline() == 0 ? task.period() : task.deadline();
+    if (deadline > task.period()) {
+        return ParamInvalid(name, "deadline must not exceed period (MIT)");
+    }
+    if (task.runtime() > deadline) {
+        return ParamInvalid(name, "runtime must not exceed deadline");
+    }
+    return std::nullopt;
+}
+
+// Runs before the uint32 casts of ConvertToClassifiedTasks.
+std::optional<InfeasibleError> ValidateL2Request(const SchedInfo& request)
+{
+    std::set<std::string> names;
+    for (const auto& task : request.tasks()) {
+        if (auto error = ValidateL2Task(task)) return error;
+        if (!names.insert(task.name()).second) {
+            return ParamInvalid(task.name(), "task name used twice");
+        }
+    }
+    return std::nullopt;
+}
+
+// The scheduler may fail on a task of a stored workload; task= names only a
+// task of the rejected request (the detail keeps the scheduler's text).
+InfeasibleError WithRequestTaskOnly(const InfeasibleError& error,
+                                    const SchedInfo& request)
+{
+    for (const auto& task : request.tasks()) {
+        if (task.name() == error.task_id) return error;
+    }
+    InfeasibleError copy = error;
+    copy.task_id.clear();
+    return copy;
+}
+
+// One line per reject (FR-O-004, P1 log part); Pullpiri only sees -1.
+Status RejectWorkload(Response* reply, const InfeasibleError& error,
+                      const std::string& workload_id,
+                      const std::string& node_id)
+{
+    TLOG_ERROR("Workload rejected: reason=",
+               infeasible_reason_code(error.reason), " workload=", workload_id,
+               " node=", node_id.empty() ? NO_VALUE : node_id,
+               " task=", error.task_id.empty() ? NO_VALUE : error.task_id,
+               " detail=", error.details);
+    reply->set_status(-1);
+    return Status::OK;
+}
+
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // SchedInfoServiceImpl
 // ---------------------------------------------------------------------------
@@ -62,90 +142,151 @@ Status SchedInfoServiceImpl::AddSchedInfo(ServerContext* context,
     // Schedule table generation logic remains below...
 
     // ── Step 1: Classify workload by TemporalClass (DDR-007 §3.2) ──
+    const std::string& workload_id = request->workload_id();
     Mechanism mechanism;
     switch (request->temporal_class()) {
         case TemporalClass::TEMPORAL_PERIODIC:
             mechanism = Mechanism::TT;
-            TLOG_INFO("Workload '", request->workload_id(),
+            TLOG_INFO("Workload '", workload_id,
                       "' classified as L1 (TT — Time-Triggered)");
             break;
         case TemporalClass::TEMPORAL_SPORADIC:
             mechanism = Mechanism::CBS;
-            TLOG_INFO("Workload '", request->workload_id(),
+            TLOG_INFO("Workload '", workload_id,
                       "' classified as L2 (CBS — Constant Bandwidth Server)");
             break;
         default:
-            TLOG_ERROR("Unknown temporal_class for workload '",
-                       request->workload_id(), "'");
-            reply->set_status(-1);
-            return Status::OK;
+            return RejectWorkload(reply,
+                                  ParamInvalid("", "unknown temporal_class"),
+                                  workload_id, "");
     }
 
-    // Convert gRPC TaskInfo → ClassifiedTask
+    std::string node_id;
+    if (auto error = ResolveWorkloadNode(*request, node_id)) {
+        return RejectWorkload(reply, *error, workload_id, "");
+    }
+
+    if (mechanism == Mechanism::CBS) {
+        if (auto error = ValidateL2Request(*request)) {
+            return RejectWorkload(reply, *error, workload_id, node_id);
+        }
+    }
+
     std::vector<ClassifiedTask> classified =
         ConvertToClassifiedTasks(request, mechanism);
 
-    if (classified.empty()) {
-        TLOG_ERROR("No valid tasks for workload: ", request->workload_id());
-        reply->set_status(-1);
-        return Status::OK;
-    }
-
-    // A workload is bound to exactly one node (DDR-001): every task must
-    // carry the same, non-empty node_id.
-    std::set<std::string> node_ids;
-    for (const auto& task : request->tasks()) {
-        node_ids.insert(task.node_id());
-    }
-
-    if (node_ids.count("")) {
-        TLOG_ERROR("Workload '", request->workload_id(),
-                   "' has task(s) without node_id - rejected");
-        reply->set_status(-1);
-        return Status::OK;
-    }
-
-    if (node_ids.size() != 1) {
-        TLOG_ERROR("Workload '", request->workload_id(), "' spans ",
-                   node_ids.size(), " nodes; a workload must be bound to "
-                   "one node - rejected");
-        reply->set_status(-1);
-        return Status::OK;
-    }
-
     std::unique_lock<std::shared_mutex> lock(schedule_mutex_);
 
-    // Store/replace classified tasks for this workload
-    WorkloadEntry entry;
-    entry.node_id = *node_ids.begin();
-    entry.tasks = std::move(classified);
-    workload_tasks_[request->workload_id()] = std::move(entry);
+    // Names are compared with the stored map, so this needs the lock.
+    if (mechanism == Mechanism::CBS) {
+        if (auto error = FindNodeNameClash(*request, node_id)) {
+            return RejectWorkload(reply, *error, workload_id, node_id);
+        }
+    }
 
-    // Regenerate schedule tables for ALL workloads combined per node
-    std::string error_detail;
-    if (!RegenerateAllSchedules(error_detail)) {
-        // Roll back: remove the workload that caused the failure
-        workload_tasks_.erase(request->workload_id());
-        // Attempt regeneration without the failed workload
-        RegenerateAllSchedules(error_detail);
-
-        TLOG_ERROR("Scheduling infeasible after adding workload '",
-                   request->workload_id(), "': ", error_detail);
-        reply->set_status(-1);
-        return Status::OK;
+    InfeasibleError error;
+    if (!StoreAndRegenerate(workload_id, node_id, std::move(classified),
+                            error)) {
+        return RejectWorkload(reply, WithRequestTaskOnly(error, *request),
+                              workload_id, node_id);
     }
 
     schedule_changed_ = true;
 
-    TLOG_INFO("Successfully scheduled workload '", request->workload_id(),
-              "' (", workload_tasks_.size(), " total workload(s), ",
+    TLOG_INFO("Successfully scheduled workload '", workload_id, "' (",
+              workload_tasks_.size(), " total workload(s), ",
               schedule_tables_.size(), " node(s))");
 
     reply->set_status(0);
     return Status::OK;
 }
 
-bool SchedInfoServiceImpl::RegenerateAllSchedules(std::string& error_detail)
+// A workload is bound to exactly one node (DDR-001): every task must carry
+// the same, non-empty node_id.
+std::optional<InfeasibleError> SchedInfoServiceImpl::ResolveWorkloadNode(
+    const SchedInfo& request, std::string& node_id)
+{
+    if (request.tasks_size() == 0) {
+        return ParamInvalid("", "workload has no tasks");
+    }
+
+    std::set<std::string> node_ids;
+    for (const auto& task : request.tasks()) {
+        node_ids.insert(task.node_id());
+    }
+
+    if (node_ids.count("")) {
+        return ParamInvalid("", "task(s) without node_id");
+    }
+
+    if (node_ids.size() != 1) {
+        return ParamInvalid("", "workload spans " +
+                                    std::to_string(node_ids.size()) +
+                                    " nodes; it must be bound to one node");
+    }
+
+    node_id = *node_ids.begin();
+    return std::nullopt;
+}
+
+// TIMPANI-N keys the Event slot and the thread lookup by task name, so an L2
+// name must be unique on its node. The same workload_id is an update and
+// does not clash with itself. Caller holds schedule_mutex_.
+std::optional<InfeasibleError> SchedInfoServiceImpl::FindNodeNameClash(
+    const SchedInfo& request, const std::string& node_id) const
+{
+    std::set<std::string> names;
+    for (const auto& task : request.tasks()) {
+        names.insert(task.name());
+    }
+
+    for (const auto& [wl_id, entry] : workload_tasks_) {
+        if (wl_id == request.workload_id() || entry.node_id != node_id) {
+            continue;
+        }
+        for (const auto& task : entry.tasks) {
+            if (names.count(task.task_id) != 0) {
+                return ParamInvalid(task.task_id,
+                                    "task name already used by workload '" +
+                                        wl_id + "' on this node");
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+// On failure the stored map is put back exactly as it was. The tables need
+// no second regeneration: RegenerateAllSchedules replaces them only on
+// success (FR-O-005).
+bool SchedInfoServiceImpl::StoreAndRegenerate(const std::string& workload_id,
+                                              const std::string& node_id,
+                                              std::vector<ClassifiedTask> tasks,
+                                              InfeasibleError& error)
+{
+    std::optional<WorkloadEntry> previous;
+    auto existing = workload_tasks_.find(workload_id);
+    if (existing != workload_tasks_.end()) {
+        previous = existing->second;
+    }
+
+    WorkloadEntry entry;
+    entry.node_id = node_id;
+    entry.tasks = std::move(tasks);
+    workload_tasks_[workload_id] = std::move(entry);
+
+    if (RegenerateAllSchedules(error)) {
+        return true;
+    }
+
+    if (previous) {
+        workload_tasks_[workload_id] = std::move(*previous);
+    } else {
+        workload_tasks_.erase(workload_id);
+    }
+    return false;
+}
+
+bool SchedInfoServiceImpl::RegenerateAllSchedules(InfeasibleError& error)
 {
     // Collect all target nodes across all workloads, plus any previously scheduled nodes
     // so nodes with 0 remaining tasks receive an empty table.
@@ -172,8 +313,8 @@ bool SchedInfoServiceImpl::RegenerateAllSchedules(std::string& error_detail)
         auto result = global_scheduler_->generate_schedule(node_id, all_tasks);
 
         if (std::holds_alternative<InfeasibleError>(result)) {
-            const auto& err = std::get<InfeasibleError>(result);
-            error_detail = "node '" + node_id + "': " + err.details;
+            error = std::get<InfeasibleError>(result);
+            error.details = "node '" + node_id + "': " + error.details;
             return false;
         }
 
@@ -368,10 +509,12 @@ bool SchedInfoServiceImpl::RemoveWorkload(const std::string& workload_id, std::s
         }
         std::string actual_id = existing_it->first;
         workload_tasks_.erase(existing_it);
-        
-        std::string error_detail;
-        if (!RegenerateAllSchedules(error_detail)) {
-            TLOG_ERROR("Failed to regenerate schedules after removing workload '", actual_id, "': ", error_detail);
+
+        InfeasibleError error;
+        if (!RegenerateAllSchedules(error)) {
+            TLOG_ERROR(
+                "Failed to regenerate schedules after removing workload '",
+                actual_id, "': ", error.details);
             return false;
         } else {
             if (trigger_push) {

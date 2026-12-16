@@ -146,6 +146,82 @@ set_tests_properties(ReplenishReportTest PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
 
+# task_name_map.h: task hash to task name, for the task_id of a BPF fault
+# report (feature 008 P1). Header-only.
+add_executable(test_task_name_map test_task_name_map.cpp)
+target_include_directories(test_task_name_map PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_task_name_map PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_task_name_map
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME TaskNameMapTest COMMAND test_task_name_map)
+set_tests_properties(TaskNameMapTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# fault_identity.h: node and time of a fault report sent by
+# NodeClient::send_fault (feature 008 P1). Header-only.
+add_executable(test_fault_identity test_fault_identity.cpp)
+target_include_directories(test_fault_identity PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_fault_identity PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_fault_identity
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME FaultIdentityTest COMMAND test_fault_identity)
+set_tests_properties(FaultIdentityTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# dmiss_report_gate.h: one DMISS report per workload, shared by the TT
+# path (FaultMonitor) and the L2 path (EvtRuntime). Header-only.
+add_executable(test_dmiss_report_gate test_dmiss_report_gate.cpp)
+target_include_directories(test_dmiss_report_gate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_dmiss_report_gate PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_dmiss_report_gate
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME DmissReportGateTest COMMAND test_dmiss_report_gate)
+set_tests_properties(DmissReportGateTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# late_binding.h: task names the last full-table apply could not find, for
+# the late binding scan of main.cpp (feature 008 P1). Header-only.
+add_executable(test_late_binding test_late_binding.cpp)
+target_include_directories(test_late_binding PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_late_binding PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_late_binding
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME LateBindingTest COMMAND test_late_binding)
+set_tests_properties(LateBindingTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
 # timpani_evt_shm.h: /timpani_evt layout and the pure Event protocol
 # (feature 008 P1), deterministic tests and thread races. Header-only.
 foreach(evt_test timpani_evt_shm timpani_evt_edge timpani_evt_race)

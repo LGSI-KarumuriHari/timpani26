@@ -6,12 +6,14 @@
 #ifndef GLOBAL_SCHEDULER_H
 #define GLOBAL_SCHEDULER_H
 
+#include <stdint.h>
+
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <string>
 #include <variant>
 #include <vector>
-#include <stdint.h>
 
 #include "node_config.h"
 #include "proto/node_control.grpc.pb.h"
@@ -102,14 +104,43 @@ struct CbsAllocation {
  * @brief Reasons why a schedule is infeasible.
  */
 enum class InfeasibleReason {
-    NonHarmonicPeriod,   // L1 task periods are not harmonic
-    TtSlotConflict,      // TT slot placement conflict on timeline
-    NoCbsBandwidth,      // No residual bandwidth for CBS after TT placement
-    SafetyCbsExceeded,   // L2 CBS bandwidth exceeds available budget
-    NoCbsCpu,            // No isolated CPU available for CBS tasks
-    UtilizationExceeded, // Total utilization exceeds bound
-    TtSlotCapacityExceeded, // Total unrolled TT slots exceed node capacity (DDR-011)
+    NonHarmonicPeriod,       // L1 task periods are not harmonic
+    TtSlotConflict,          // TT slot placement conflict on timeline
+    NoCbsBandwidth,          // No residual bandwidth for CBS after TT placement
+    SafetyCbsExceeded,       // L2 CBS bandwidth exceeds available budget
+    NoCbsCpu,                // No isolated CPU available for CBS tasks
+    UtilizationExceeded,     // Total utilization exceeds bound
+    TtSlotCapacityExceeded,  // Total unrolled TT slots exceed node capacity
+                             // (DDR-011)
+    ParamInvalid,            // Request values break FR-O-003 (any class)
 };
+
+/**
+ * @brief SRS-008 FR-O-004 reason code of an internal reason (LLD-008 3.1).
+ *
+ * P1 writes it to the reject log line; no default case, so the compiler
+ * flags an enumerator added without a code.
+ */
+inline const char* infeasible_reason_code(InfeasibleReason reason)
+{
+    switch (reason) {
+        case InfeasibleReason::ParamInvalid:
+            return "PARAM_INVALID";
+        case InfeasibleReason::UtilizationExceeded:
+        case InfeasibleReason::NoCbsBandwidth:
+        case InfeasibleReason::SafetyCbsExceeded:
+            return "UTIL_EXCEEDED";
+        case InfeasibleReason::NoCbsCpu:
+        case InfeasibleReason::TtSlotConflict:
+        // Not in the LLD table: the node table has no room left for the
+        // TT slots, the same kind of outcome as TtSlotConflict.
+        case InfeasibleReason::TtSlotCapacityExceeded:
+            return "NO_CPU";
+        case InfeasibleReason::NonHarmonicPeriod:
+            return "NON_HARMONIC";
+    }
+    return "UNKNOWN";
+}
 
 /**
  * @brief Error returned when schedule generation fails.
@@ -183,6 +214,9 @@ public:
     static constexpr uint32_t CBS_MIN_EXEC_US = 100; // Minimum usable gap (μs)
     // Must match tt_table_map max_entries in timpani-n/src/bpf/timpani.bpf.c (DDR-011)
     static constexpr uint32_t MAX_NODE_TT_SLOTS = 2048;
+    // Must match PROMOTE_BUDGET in timpani-n/src/bpf/timpani.bpf.c: the BPF
+    // side scans at most this many L2 servers per CPU (LLD-008).
+    static constexpr size_t MAX_L2_PER_CPU = 16;
     static uint64_t fnv1a_hash(const char* s);
 
     /**
