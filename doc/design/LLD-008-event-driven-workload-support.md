@@ -5,13 +5,13 @@ SPDX-License-Identifier: MIT
 
 # LLD-008: Event-Driven Workload Support — Low-Level Design
 
-**Date:** 2026-11-11
-**Status:** Draft (v5.3 — P1 Event–Job contract alignment (Issue #53): one Event–one Job, explicit Job boundary, arrival-based deadline and DeadlineMonitor, kernel execution-interval observation. All of §1–§12 are aligned. v5.1 reflected D-22~D-24 and review comments. v5.3 cleaned up the poster and producer terms and corrected the final review findings) — premised on D-01~D-24 of DDR-008 (Proposal)
+**Date:** 2026-12-14
+**Status:** Draft (v5.4, 2026-12-14: added the section 'P1 as Implemented' (differences from this document, name mapping). v5.3 — P1 Event–Job contract alignment (Issue #53): one Event–one Job, explicit Job boundary, arrival-based deadline and DeadlineMonitor, kernel execution-interval observation. All of §1–§12 are aligned. v5.1 reflected D-22~D-24 and review comments. v5.3 cleaned up the poster and producer terms and corrected the final review findings) — premised on D-01~D-24 of DDR-008 (Proposal)
 **Author:** Human + AI
 **Parent documents:** [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-008](SRS-008-event-driven-workload-support.md), [DDR-008](DDR-008-event-driven-workload-support.md), [HLD-008](HLD-008-event-driven-workload-support.md), [P1 contract amendment agreement](P1-008-event-job-contract-amendment.md)
 **Baseline code:** `timpani26` HEAD `4201573` (`timpani-o/`, `timpani-n/`, `sample-apps/`, `examples/someip/`)
 
-> This document expands the components of HLD-008 to the **file, struct, and function level**. The code blocks are sketches for implementation guidance, and identifiers and field numbers use this document as the single source. All numeric values (candidate values) and changes to the public API, SHM layout, and protobuf fields are **proposals** and are subject to Project Leader approval. It does not claim that implementation or verification is complete.
+> This document expands the components of HLD-008 to the **file, struct, and function level**. The code blocks are sketches for implementation guidance, and identifiers and field numbers use this document as the single source. All numeric values (candidate values) and changes to the public API, SHM layout, and protobuf fields are **proposals** and are subject to Project Leader approval. P1 (basic operation, DDR-008 D-26) is implemented: merged in develop_1.0 by PR #87, with follow-up in open PR #104 and PR #105. The state of each requirement is in STATUS-008. The body below is the design as written before the implementation; where it differs from the code, the section 'P1 as Implemented' applies.
 > Coding rules: Follow the existing repository style (C++17, `TLOG_*`, SPDX header, 4-space) and `.github/copilot-instructions.md` (no gRPC or allocation on the RT path, proto changes require approval).
 
 ---
@@ -25,6 +25,7 @@ SPDX-License-Identifier: MIT
 | v5.1 | 2026-11-16 | Reflected the design chain review. To align with DDR-008 D-22 (CBS execution on CPUs without TT) and D-24 (confirmation of the allowed CPU set), added FR-O-022, FR-B-025, and FR-N-032~033 to the §1 mapping. Corrected `DEFAULT_HP_US` in §3.1 and §3.3 to a table-format value (the wording change is OI-25), added the placement on CPUs without TT in §3.3, and added `TtFreeCpuAdmitsL2WithZeroBtt` in §3.5. Added the allowed CPU check (FR-N-033) to the binding sketch in §5.1, and stated that the BPF dispatch and replenishment and monitoring in §4 and §5 do not depend on TT events. Added the C measurement option for evttask in §7, AC-008-17~19 in §10, WBS in §11, and L-24~L-25 in §12. This is a design proposal, and the API, protobuf, and SHM fields are not changed |
 | v5.2 | 2026-11-18 | 2026-11-17 changes: unified the Korean wording of the admission terms and of the arrival term, and the English terms admission, admission formula and arrival are unchanged. The budget-only L2 class description was replaced with a division of responsibility between CBS budget management and Event/Job management. No class or configuration flag is kept (D-21, decided by Project Leader (author)). Job start is confirmed inside wait, and no separate public acquire API is provided. Added the execution context (D-24) and the timer alternatives comparison (F-10, OI-22). 2026-11-18 review correction: changed the copy target of `take()` to the caller's `ev` buffer and restored the sentence that does not depend on application classification. The formal documents are REQ-008 v5.2, SRS-008 v4.2, DDR-008 v3.3, HLD-008 v5.3, and LLD-008 v5.2. The terms in the earlier history rows were also changed to the new terms. The $L_{post}$ upper bound (TIM-011) is kept as a requirement that TIMPANI upholds under the reference poster configuration, and the assumption that deployment satisfies that configuration was added as A-10 (Project Leader (author) decision). The starting point of $L_{post}$ was unified to $t_{arr}$ |
 | v5.3 | 2026-11-26 | Term clean-up (Project Leader (author) decision): the side that calls post is the poster, and the side that creates the input to be posted to an Event source is the producer. "Producer" where it meant the thread that calls post was changed to "poster", and "posting thread" to "poster thread" (reference producer configuration → reference poster configuration, multi-producer posting → multi-poster posting). The code comment "reference producer configuration" was changed to "reference poster configuration". "Producer" for the writer of the monitor record queue and for the FCW producer, and "producer" in the code comments for the worker that writes the Job log, are unchanged. Final review corrections: in §3.3, the condition that holds automatically for a task that declares no MIT was limited to $T_i \le MIT_i$. In §5.6 and the slot structure comment, the `counter` of an EVT slot is now stated to be incremented by an accepted post as well. Other design content and numbers are unchanged. The terms in the earlier history rows were also changed to the new terms. The formal documents are REQ-008 v5.3, SRS-008 v4.3, DDR-008 v3.4, HLD-008 v5.4, and LLD-008 v5.3 |
+| v5.4 | 2026-12-14 | Added the section "P1 as Implemented" after the Summary: the differences between this document and the code merged in develop_1.0 (PR #87) and in open PR #104 and PR #105, the decisions D-25 to D-29 of DDR-008 that change this document, and the name mapping. The body is not changed. The quote block gives the merged and open-PR split. The formal documents are REQ-008 v5.4, SRS-008 v4.4, DDR-008 v3.5, HLD-008 v5.6, and LLD-008 v5.4 |
 
 ---
 
@@ -40,6 +41,123 @@ SPDX-License-Identifier: MIT
 - **Timing and failure modes (§8–§9)**: The detection upper bound, reporting upper bound, arrival latency upper bound, and cost are all candidate values before measurement. The measurement method is also described. The failure-mode table includes post rejection, queue full, the death of the poster and the worker, daemon restart, monitoring stop, and record overflow.
 - **Tests**: Adds GTest for timpani-o and creates a GTest target for timpani-n. It is designed so that `job_fsm.h`, the SHM protocol race, and the libttsched race tests run on the host (§5.8, §5.9, §6.5). AC-008-01~19 are mapped to tests or procedures (§10). It makes no claim that they were executed or verified.
 - **Figures**: Detection latency, reporting latency, `L_del_max`, `δ_ovr`, queue depth, and payload size are all candidate values, and they require agreement and measurement on a Linux target.
+
+---
+
+## P1 as Implemented: Differences from This Document (2026-12-14)
+
+**How to read.** Decisions D-25 to D-29 of DDR-008 take precedence over the body of this document. Read the names in the body with the name mapping below. The state of each requirement is in STATUS-008.
+
+### Decisions that change this document
+
+| Decision | Effect on this document |
+|:--|:--|
+| D-25 (separate library `libtimpani_evt`, own object `/timpani_evt`) | §6 describes the Event API as `ttsched_evt_*` in `libttsched` v2, and §5.6 puts the Event slots in `/timpani_ttsched`. Both are replaced: the Event API is `timpani_evt_*` in `libtimpani_evt`, and the Event slots are in `/timpani_evt`. `libttsched` and `/timpani_ttsched` stay TT-only and are not changed. |
+| D-26 (P1 scope) | P1 is basic event-driven operation. The Job record, Job log, trace channel, miss detail, flags and histograms are P2 (§2.1, §4.1, §5.4, §5.5, §5.9). |
+| D-27 (DMISS report unit) | A miss is judged per task and reported once per workload (§5.5). |
+| D-28 (no network or write work in a real-time job) | A rule for applications and samples, not enforced by TIMPANI. It applies to the FCW sample of open PR #105 (§7.2). |
+| D-29 (P1 protobuf scope and MIT input) | In P1 the MIT of an L2 source is the task `period`. The protobuf changes of P1 are the `BUDGET_EXCEED` and `MIT_VIOLATION` values and `FaultInfo.count` (§2.1, §2.2, §3.1, §3.4, §5.1). |
+
+### Differences
+
+| Section | This document says | As implemented | Basis |
+|:--|:--|:--|:--|
+| §2.1 schedinfo `TaskInfo` | Field 11 `min_inter_arrival_us` carries the MIT; 0 falls back to `period` | No such field. The task `period` is the MIT | D-29 |
+| §2.1 schedinfo `FaultInfo` | Field 6 `timestamp_ns`, field 8 `flags`, field 7 `count` | Field 6 is kept free, `count` is field 7, and there is no `timestamp_ns` and no `flags` | D-29 |
+| §2.1 `FaultFlags` table | Flags MIT_RELATED, THROTTLED, NOT_STARTED, LATE_COMPLETION, DETECTED_LATE | No flags in any proto or in TIMPANI-N. The BPF job flags are THROTTLED and CARRYOVER only | not built (P2, D-26) |
+| §2.2 `CbsConfig` | Field 9 `min_inter_arrival_us` and field 10 `cpu` | `CbsConfig` stops at field 8. No MIT field and no per-entry CPU | D-29 |
+| §2.2 node `FaultInfo` | Fields 11 `flags`, 12 `job_seq`, 13 `job_gen` | Absent. `count` (10), `timestamp_ns` (5) and `current_limit` (9) exist | D-29 |
+| §3.1 `ClassifiedTask`, `CbsAllocation` | Carry `mit_us` | Neither has `mit_us`. `ClassifiedTask.period_us` carries the L2 MIT | D-29 |
+| §3.1 `InfeasibleReason` | Adds `ParamInvalid`, `DeadlineInfeasible`, `GapTooSmall` and `NodeUnknown`, and the struct `TtBlocking` | The merged enum has seven values without these. `ParamInvalid` is in open PR #104 | open PR #104 (ParamInvalid); not built (P2, D-26) for DeadlineInfeasible, GapTooSmall and TtBlocking; not built (P1) for NodeUnknown |
+| §3.2 `validate_l2_task` | Rejects T > MIT, D > MIT, a task name outside 1 to 15 bytes and a duplicate task_id (FR-O-003) | No L2 validation in the merged tree. `ValidateL2Task` in `schedinfo_service.cpp` of open PR #104 uses the period as MIT | open PR #104 |
+| §3.3 admission (per CPU) | Formula `C_i + B_tt(k, D_i) + L_del_max + Σ(C_j + δ_ovr) ≤ D_i` for every L2 task | `allocate_cbs_budgets` checks the summed C/T per CPU against the bound left after the TT load. No B_tt, L_del_max or δ_ovr term | not built (P2, D-26) for the deadline condition; per-CPU bound merged (PR #87) |
+| §3.3 per-CPU L2 limit | More than `MAX_L2_PER_CPU` = 16 L2 tasks on a CPU is rejected as `NoCbsCpu` (FR-O-013) | No per-CPU L2 limit in the merged tree. The check is in open PR #104 | open PR #104 |
+| §3.3 minimum gap | A gap below `CBS_MIN_EXEC_US` rejects the workload with `GapTooSmall` | The merged tree logs a warning and continues | not built (P2, D-26; reject reason `DEADLINE_INFEASIBLE`, SRS-008 FR-O-013) |
+| §3.4 fault mapping and forwarding | `map_fault_type` in `orchestrator_service.cpp`; `NotifyFault` forwards `timestamp_ns`, `count` and `flags` | `map_node_fault_type` is defined in `fault_type_map.h`. `NotifyFault` forwards `count` and `cumulative_dmiss` only | merged (PR #87); D-29 for `timestamp_ns` and `flags` |
+| §4.1 `ReplenishKickArgs` | Fields `cbs_key`, `cpu`, `remaining_us`, `replenish_at_ns`, `throttled`, `_pad` | Fields `cbs_key`, `cpu`, `throttled`, `remaining_us`, `kicked`, `replenish_at_ns`. No `_pad` | merged (PR #87) |
+| §4.1 `TaskMeta` | Carries `bind_gen`, copied into every execution-interval and close record | No `bind_gen`. The binding count is the low part of the SHM slot `gen` | merged (PR #87) |
+| §4.1 JobRecord, `job_trace_rb`, exit record | BPF emits a JobRecord per execution interval and an exit record | Not in the BPF code. The ring buffer `fault_ringbuf` carries fault events only | not built (P2, D-26) |
+| §4.2 DSQ constants and maps | `DSQ_CBS_BASE`, `DSQ_THROTTLED_BASE` and `DSQ_BE` defined in `timpani.bpf.c`; `cbs_map` and `task_meta_map` are single maps | The constants are in `bpf/l2_queue.h`, plus `DSQ_TT_HELD_BASE` (104). `cbs_map` and `task_meta_map` are `_0` / `_1` pairs | merged (PR #87) |
+| §4.4 `SCX_OPS_ENQ_LAST` | Set unconditionally: `SCX_OPS_SWITCH_PARTIAL \| SCX_OPS_ENQ_LAST` | Set (with `SCX_OPS_ENQ_EXITING`) only when built with the CMake option `TIMPANI_SCX_ENQ_LAST`, which is OFF by default. Otherwise the flag is `SCX_OPS_SWITCH_PARTIAL` only | merged (PR #87); issue #84 open |
+| §5.1 CBS CPU (`main.cpp`) | CPU comes from `CbsConfig.cpu`. A missing or non-isolated CPU is an apply error with no partition fallback | The CPU is the first CPU of the partition cpuset, for each CBS entry. A non-isolated CPU is logged and the entry is registered without a window-end kick. With `TIMPANI_SCX_ENQ_LAST` built in, such an entry is rejected | D-29 (CPU from the partition cpuset) |
+| §5.1 allowed-CPU check | `bind_l2_task` checks that `sched_getaffinity` contains the assigned CPU before any write (FR-N-033) | No `sched_getaffinity` check in TIMPANI-N | not built (P1) |
+| §5.2 `TaskRegistry` | Binder, `bind_gen` tracking, exit records and a rescan thread | Only `scan_cgroups` and `register_task`. Late binding is in `late_binding.h` of open PR #104 | binder (FR-N-003, P1): not built, late binding open PR #104; exit records and `bind_gen` (FR-N-004): not built (P2, D-26) |
+| §5.3 `Replenisher` | `Replenisher(BpfLoader&, KickBackend, prio)` with `KickBackend` {`BpfSyscallProg`, `KickerThreads`} | `Replenisher(ReplenishKicker&, fifo_priority)`. `ProgramReplenishKicker` is the only kicker. No `KickerThreads` | merged (PR #87) |
+| §5.4 job trace and source monitor | `job_trace` and `event_source_monitor` read the Job log and the execution intervals | Neither file exists. `EvtFaultPoller` reads the counters. No Job log and no trace | not built (P2, D-26) |
+| §5.5 counting and detail paths | Detail path with a `MissDetail` table, deduplicated by task, gen and seq | Only the counting path (`EvtFaultTracker`, MIT window, DMISS limit). No `MissDetail` table | not built (P2, D-26) |
+| §5.5 DMISS report | Reported once per registration per L2 source (DDR-012 threshold) | Merged: once per registration per L2 source. Open PR #104 adds `DmissReportGate`, shared by the TT and L2 paths, once per workload | D-27; open PR #104 |
+| §5.6 L2 SHM object | In `/timpani_ttsched`: 64 slots of 2752 B with a 32-entry Job log, object 176192 B, magic `TIMQ` | Own object `/timpani_evt`: 32 slots of 1216 B, queue depth 8, no Job log, object 38976 B, magic `TEVT` | D-25 (object, slots); D-26 (Job log) |
+| §5.6 `TimerMaster` methods | `activate_evt`, `deactivate_evt`, `update_evt_slots`, `next_bind_gen` and `startup_cleanup` in `TimerMaster` | `EvtShmOwner` provides `pin`, `activate`, `deactivate` and `next_bind_gen`. Startup creates a fresh object and does not sweep an old one (P1). `timer_master` has none of the listed methods | merged (PR #87) |
+| §5.6 libttsched layout version | The current `libttsched.h` is layout v1, so the L2 layout is the next version | `libttsched.h` is already the TT layout version 2 with 32 TT slots. The L2 object is a separate layout version 1 (`TIMPANI_EVT_SHM_VERSION`) | merged (PR #87) |
+| §5.7 CLI options | `-t` (job trace), `-r` (rescan period), `-k` (kick backend), `-T` (trace sink) | None present. The option string is `hVn:p:l:P:gs` | not built (P2, D-26) |
+| §5.8 test suites | Suites such as `TaskRegistryTest`, `ApplyTest`, `ShmV2Test`, `ActivationTest`, `ProtocolRaceTest`, `FaultMonitorTest`, `JobTraceTest` | No test in the merged tree uses these suite names. Existing suites include `JobFsmTest`, `CbsChargeTest`, `CbsWindowTest`, `CbsThrottleTest`, `ReplenisherTest`, `DeadlineMonitorTest`, `EvtPostTest` and `EvtRaceTest` | merged (PR #87) |
+| §5.9 `DeadlineMonitor` | Per-slot BPF key table, SPSC miss queue, `on_activated` and `on_deactivated` | A 1 ms scan at SCHED_FIFO 97 marks misses with CAS (`timpani_evt_shm_mark_missed`). No key table and no miss queue. No `on_deactivated`. `on_activated` is on `EvtFaultTracker` | merged (PR #87); key table and miss queue not built (P2, D-26) |
+| §6.1 API and codes | `ttsched_evt_open/post/wait/done`, `ttsched_init`, `TTSCHED_EVT_E_*`, `TTSCHED_EVT_PAYLOAD_MAX` 64 | Same semantics and values under `timpani_evt_open/post/wait/done/init`, `TIMPANI_EVT_E_*` and `TIMPANI_EVT_PAYLOAD_MAX` 64 | D-25 |
+| §6.2 implementation sketch | Includes `libttsched.h` and `libttsched_shm.h`; path `/timpani_ttsched` | `libtimpani_evt.c` with `timpani_evt_shm.h` and `timpani_evt_shm_proto.h`; path `/timpani_evt` | D-25 |
+| §6.5 host tests | `sample-apps/tests/libttsched` (LibttschedTest, RaceTest) | `timpani-n/tests/test_timpani_evt_{lib,edge,race,shm}.cpp`. `sample-apps` has no tests directory | D-25 |
+| §7.1 `evttask` options | `--source`, `--mit-us`, `--wcet-us`, `--overrun-us`, `--midjob-block-us`, `--log` and others | `--name`, `--period-us`, `--work-us`, `--slow-every`, `--slow-work-us`, `--burst`, `--burst-gap-us`, `--count`, `--duration-s`, `--drain-ms`. No `--source` and no `--log` | merged (PR #87) |
+| §7.2 FCW sample | Moves to `ttsched_evt_post/wait/done` and drops `cbs_queue` | Merged FCW still uses `timpani_rt.h` and `cbs_queue`. Open PR #105 moves it to `timpani_evt_*` with no `cbs_queue` | open PR #105 |
+| §7.2 `libtimpani_rt` | `libtimpani_rt`, `timpani_rt.h` and `/timpani_rt` are removed; the producer drops `timpani_rt_init` and `timpani_tt_register` | Merged: `libtimpani_rt.cpp` has the L2 functions and its own SHM header. Open PR #105 reduces it to a TT adapter (`timpani_rt_init`, `timpani_tt_register`, `timpani_tt_wait_period`) and removes `timpani_rt_shm.h`; the mock radar producer still calls `timpani_rt_init` and `timpani_tt_register` | open PR #105 (meets SRS-008 FR-L-006); the full removal is not built |
+| §10 acceptance hooks | MIT fields in `mock_pullpiri` (§2.3), the acceptance means of §10 (`mock_pullpiri.py`, GTest, procedures) and `scripts/verify_event_driven.sh` (§11, T-1) | `mock_pullpiri` has no MIT field, and `scripts/verify_event_driven.sh` does not exist. `scripts/tests/test_mock_pullpiri.py` expects `min_inter_arrival_us` to be rejected as an unknown key | not built (P2, D-29) for the MIT field; not built (P1) for the script |
+| §11 file list | Creates `job_trace.*`, `event_source_monitor.*`, `libttsched_shm.h` and `sample-apps/tests/libttsched/`; changes `timer_master` to SHM v2 | None of these exist. Merged files include `evt_runtime`, `evt_shm_owner`, `evt_fault_poller`, `deadline_monitor`, `replenisher` and `fault_monitor` | merged (PR #87); job trace and source monitor not built (P2, D-26) |
+| §12 L-10 | 64 slots of 2752 B, a 176192 B object and a 32-entry Job log | 32 slots, queue depth 8, object 38976 B, no Job log | D-25; Job log (D-26) |
+
+### Name mapping
+
+| In this document | In the code |
+|:--|:--|
+| `libttsched` v2 (Event part), `libttsched.h` Event API | `libtimpani_evt` (`sample-apps/src/timpani_evt.h`, `libtimpani_evt.c`) |
+| `ttsched_evt_open/post/wait/done` | `timpani_evt_open/post/wait/done` |
+| `ttsched_init()` for the Event connection | `timpani_evt_init()` (`ttsched_init()` stays for TT) |
+| `TTSCHED_EVT_*` constants | `TIMPANI_EVT_*` (same values) |
+| `ttsched_evt_t`, `struct ttsched_evt_id`, `struct ttsched_evt_event` | `timpani_evt_t`, `struct timpani_evt_id`, `struct timpani_evt_event` (96 bytes) |
+| `TTSCHED_EVT_QDEPTH` | `TIMPANI_EVT_QDEPTH` |
+| Event slots in `/timpani_ttsched` (SHM v2) | own object `/timpani_evt` (`timpani_evt_shm.h`), 32 slots |
+| `timpani_ttsched_shm`, `timpani_task_slot`, `ttsched_evt_rec`, `ttsched_cnt` | `timpani_evt_shm`, `timpani_evt_slot`, `timpani_evt_rec`, `timpani_evt_cnt` |
+| `TIMPANI_MAX_TASKS` (L2, 64) | `TIMPANI_EVT_SLOTS` (32) |
+| L2 magic `TIMQ` | `TIMPANI_EVT_SHM_MAGIC` `TEVT` |
+| `TTSCHED_ST_*`, `TTSCHED_W_MISSED` | `TIMPANI_EVT_ST_*`, `TIMPANI_EVT_W_MISSED` |
+| slot `kind` NONE / TT / EVT | slot `active` 0 / 1 |
+| `ttsched_job_rec` (Job log) | none (no Job log in P1) |
+| `TaskInfo.min_inter_arrival_us`, `CbsConfig` MIT field | none; the task `period` is the MIT in P1 (D-29) |
+| `ClassifiedTask.mit_us` | `ClassifiedTask.period_us` (L2 MIT, D-29) |
+| `DL_SCAN_PERIOD_US` | `DeadlineMonitor::SCAN_PERIOD_NS` |
+| `bind_l2_task` (Binder) | `EvtRuntime::bind_source` |
+| `activate_evt`, `deactivate_evt`, `next_bind_gen` | `EvtShmOwner::activate`, `EvtShmOwner::deactivate`, `EvtShmOwner::next_bind_gen` |
+| `update_evt_slots` | `EvtShmOwner::pin` (pins task names to slots) |
+| `FaultMonitor` (L2 count path), `on_activated` | `EvtFaultTracker` / `EvtFaultPoller`, `EvtFaultTracker::on_activated` |
+| `set_task_params` | `EvtSourceParams` (struct) |
+| `KickBackend::BpfSyscallProg` | `ProgramReplenishKicker` |
+| `KickBackend::KickerThreads` | none |
+| `ReplenishKickArgs` | same name; fields differ (§4.1 row above) |
+| `job_trace_rb` | `fault_ringbuf` (fault events only) |
+| `DSQ_CBS_BASE` / `DSQ_THROTTLED_BASE` / `DSQ_BE` | same names in `bpf/l2_queue.h` |
+| `cbs_map`, `task_meta_map` | `cbs_map_0` / `cbs_map_1`, `task_meta_map_0` / `task_meta_map_1` |
+| `map_fault_type` | `map_node_fault_type` (`fault_type_map.h`) |
+| `admit_l2_fifo` / `compute_tt_blocking` | `allocate_cbs_budgets` (no B_tt term) |
+| `libtimpani_rt` (retire) | `examples/someip/src/libtimpani_rt.cpp` (still present; a TT adapter only in open PR #105) |
+| `evttask --source` / `--log` | none |
+
+### Not built
+
+**P2 (D-26):**
+
+- The Job record, the execution-interval record, the exit record and the trace channel (§4.1, §5.4).
+- The Job log and the Job trace collector (§5.4, §5.6).
+- The detail path, the `MissDetail` table and the flags table (§5.5, §2.1).
+- The miss queue and the BPF key table of the deadline monitor (§5.9).
+- The deadline condition of admission, with the TT blocking term and the `GapTooSmall` reject (§3.3, §3.1).
+- The `-t`, `-T`, `-r` and `-k` options (§5.7).
+
+**P1, open:**
+
+- The allowed-CPU check before a bind (§5.1).
+- The binder of the task registry (FR-N-003, §5.2). Late binding is in open PR #104.
+- The `NodeUnknown` reject reason (§3.1).
+- The full removal of `libtimpani_rt` and the sample producer change (§7.2). Open PR #105 reduces the library to a TT adapter, which meets SRS-008 FR-L-006.
+- The acceptance script `scripts/verify_event_driven.sh` (§10, §11).
+
+The protobuf fields that D-29 does not add in P1 are listed in the differences table above.
 
 ---
 
