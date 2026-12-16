@@ -190,6 +190,8 @@ message WorkloadResponse {
 }
 ```
 
+> **Note (2026-12-15, DDR-008 D-29):** The shipped interface (`schedinfo.proto` `TaskInfo`) has no `min_inter_arrival_us`. Its `period` is the TT period for L1. For L2 it is the CBS period T_s and, in P1, also the MIT. A dedicated MIT field is not in the P1 interface; it is P2 (DDR-008 D-29).
+
 **WorkloadResponse Design Principles**:
 - Returns success/failure only (no need to return L1~L4 classification result)
 - Pullpiri already specified `temporal_class` + `criticality` in WorkloadSpec, so timpani does not "re-classify"
@@ -202,6 +204,9 @@ message WorkloadResponse {
 | L1 | `PERIODIC` | **Required** | Ignored |
 | L2 | `SPORADIC` | Ignored | **Required** |
 | L3/L4 | — | Ignored | Ignored |
+
+> **Note (2026-12-15, DDR-008 D-29):** In P1 of feature 008 the L2 row reads differently. `period` is required for L2: it is the CBS period and the MIT. The check that rejects an L2 task without a `period` is in open PR #104. `min_inter_arrival_us` is not in the P1 interface (P2).
+
 ```
 
 ---
@@ -282,6 +287,13 @@ enum FaultType {
 }
 ```
 
+> **Note (2026-12-15, DDR-008 D-10, D-13, D-29):** What holds in P1 of feature 008:
+> - `FaultInfo.count` is added (node_control field 10, schedinfo field 7). It is the number of occurrences covered by the report. It is not the cumulative `dmiss_count` (D-29).
+> - `FaultType` has `MIT_VIOLATION = 4`. It means, for L2, arrivals of one Event source closer than its MIT (D-29).
+> - `WATCHDOG = 3` is reserved and not used in P1 (D-13).
+> - `BUDGET_EXCEED = 2` means that the CBS server entered throttling. It is informational, with one report per throttle episode (D-10).
+> - `timestamp_ns` is the time of the fault report (node wall clock). In P1 only the node_control FaultInfo (N → O) carries it, filled by open PR #104. The schedinfo FaultInfo (O → Pullpiri) has no timestamp (D-29).
+
 ---
 
 ## 5.1 Recovery Interface (Pullpiri → TIMPANI-O → TIMPANI-N)
@@ -322,6 +334,8 @@ message RecoverySignal {
 ```
 
 > **Note on `FaultPolicy` / `FaultAction` (§3)**: those are the *design-time* per-workload policy fields on the illustrative `WorkloadSpec`. The *runtime* enforcement surface actually shipped is `RecoveryPolicy` / `RecoveryCommand` (Pullpiri→O) and `RecoverySignal` (O→N) above. `RECOVERY_TERMINATE` has no `FaultAction` equivalent.
+
+> **Note (2026-12-15, DDR-008 D-27):** The shipped interface carries `max_dmiss` per task (`TaskInfo.max_dmiss` → `TtSlot.current_limit` / `CbsConfig.current_limit`). A deadline miss is judged per task and reported once per workload (DDR-008 D-27; the common gate is in open PR #104). `watchdog_period_us` is not built (`WATCHDOG` is reserved, P2).
 
 ---
 

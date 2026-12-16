@@ -183,6 +183,8 @@ fn classify(spec: &WorkloadSpec) -> Result<Vec<ClassifiedTask>, ValidationError>
 }
 ```
 
+> **Note (2026-12-15, DDR-008 D-29):** For an L2 task, `period_us` is the CBS period T_s. In P1 it is also the MIT. There is no `min_inter_arrival` input in P1.
+
 ### 3.3 Step 2 — Isolated CPU Assignment
 
 Follows DDR-004 §7. Additional integrated criteria from this DDR:
@@ -333,6 +335,10 @@ For every L2 CBS task j:
 
 deadline_us  = task.deadline_us  (used by BPF runtime to detect dmiss)
 ```
+
+> **Note (2026-12-15, DDR-008 D-29):** `Ts_j` is the declared period of the task (`task.period_us`). It is the replenishment period, and in P1 it is also the MIT. `min_inter_arrival_us` does not exist in `schedinfo.proto`.
+
+> **Note (2026-12-15, DDR-008 D-20):** `deadline_us` is the relative deadline D of each Event. The DeadlineMonitor of TIMPANI-N checks t_arr + D. BPF does not judge an L2 deadline.
 
 #### 4-D: Allocation Algorithm (Safety CBS — non-rejectable)
 
@@ -764,6 +770,8 @@ void BPF_STRUCT_OPS(timpani_stopping, struct task_struct *p, bool runnable)
 }
 ```
 
+> **Note (2026-12-15, DDR-008 D-10, D-20):** The block "CBS deadline-miss check (optional)" at the end of this pseudo-code does not hold now. There is no L2 deadline-miss check in BPF. BPF emits `FAULT_DMISS` on the TT path only. The deadline of an L2 Event is arrival-based and is checked by the DeadlineMonitor of TIMPANI-N.
+
 ### 4.5 CBS Budget Replenishment — Unified Lazy + Backup
 
 #### 4.5.1 Design Decision — `bpf_timer` Not Adopted
@@ -1092,6 +1100,8 @@ App: ttsched_signal_arrival("col_detect");   /* DDR-005 User App API */
   → dispatched in the next Gap
 ```
 
+> **Note (2026-12-15, DDR-008 D-25):** `ttsched_signal_arrival()` does not exist in the code and is not a DDR-005 API. The Event API is `timpani_evt_init` / `timpani_evt_open` / `timpani_evt_post` / `timpani_evt_wait` / `timpani_evt_done` of `libtimpani_evt`. The flow is now as follows. The poster calls `timpani_evt_post(src, t_arr, payload, len, &id)` with `src = timpani_evt_open("col_detect")`. → An Event record is written into the slot of `/timpani_evt` and the worker is woken by futex. → BPF observes the task wake-up. → `ops.enqueue()`: `cbs->remaining_us > 0` → the CBS queue of the assigned CPU (per-CPU L2 queues, DDR-008 D-06; not the single `CBS_DSQ` of §4.2). → The worker is dispatched in the next Gap. → The worker returns from `timpani_evt_wait()` and one Job starts. The Job ends with `timpani_evt_done()`.
+
 ---
 
 ## 6. Multi-Isolated-CPU Placement Strategy
@@ -1191,6 +1201,12 @@ For every assigned CPU, verify the following before emitting the table:
 | `BUDGET_EXCEED` (L2) | CBS task exhausts budget_us (natural throttle) | ops.stopping() — informational, not a fault |
 | `WATCHDOG` | Timpani-N daemon detects a missing Sporadic event | userspace fault_monitor (FaultPolicy.watchdog_period_us) |
 
+> **Note (2026-12-15, DDR-008 D-10, D-13, D-20):** The L2 rows and the `WATCHDOG` row hold now as follows.
+> - `DMISS` (L2): a Job is not ended by t_arr + deadline_us of its Event. The DeadlineMonitor of TIMPANI-N (userspace) detects it. It is counted in the Event slot and reported by the rule of DDR-012 §4.3 and DDR-008 D-27. It is not raised in BPF.
+> - `BUDGET_EXCEED` (L2): the CBS server enters throttling (budget_us is used up in its window). It is raised in `ops.enqueue()`, once per throttle episode. It is informational and is reported to Pullpiri (DDR-008 D-26).
+> - `MIT_VIOLATION` (L2, no row in this table): two arrivals of one Event source are closer than its MIT (in P1 the CBS period). It is counted at post in `libtimpani_evt`. TIMPANI-N reports it at most once per T_s window per source, with the count (DDR-008 D-10, D-29). It is not raised in BPF.
+> - `WATCHDOG`: reserved. Event silence monitoring is P2 and not built. `FaultPolicy.watchdog_period_us` is not in any proto file.
+
 ---
 
 ## 8. Feasibility Analysis — Integrated Conditions
@@ -1274,7 +1290,7 @@ Certification scope split:
 - [ ] Decide `CBS_MIN_EXEC_US` (initial candidate: 100μs — Antigravity PoC measurement needed)
 - [ ] Validate `U_overhead = 0.02` (PREEMPT_RT + sched_ext measurement, DDR-005 §Q3)
 - [ ] L1 harmonic-period enforcement policy (linked with DDR-004 open items)
-- [ ] L2 CBS deadline-miss handling policy (FaultPolicy applicability — linked with DDR-001 fault policy)
+- [ ] L2 CBS deadline-miss handling policy: detection and reporting are decided (judged per task, reported once per workload, DDR-008 D-27). Open: reaction and recovery for an L2 miss, P2 (DDR-008 D-23, DDR-012 §4.4)
 - [ ] CPU assignment: worst-fit vs best-fit (§3.3, §6.2)
 - [ ] BPF implementation of `compute_us_to_next_tt()` (how to look up the next per-CPU TT_START time) — consider introducing a new `next_tt_start_map`
 - [ ] §4.5 Lazy replenishment iteration cap (`THROTTLED_DSQ` walk limit, `PROMOTE_BUDGET`) — measure the largest verifier-passable value

@@ -180,6 +180,8 @@ fn classify(spec: &WorkloadSpec) -> Result<Vec<ClassifiedTask>, ValidationError>
 }
 ```
 
+> **참고 (2026-12-15, DDR-008 D-29):** L2 task에서 `period_us`는 CBS 주기 T_s이다. P1에서는 MIT이기도 하다. P1에는 `min_inter_arrival` 입력이 없다.
+
 ### 3.3 Step 2 — Isolated CPU 배정
 
 DDR-004 §7의 규칙을 따른다. 본 DDR에서 추가하는 통합 기준:
@@ -330,6 +332,10 @@ DDR-004 §8(5-C)을 따른다.
 
 deadline_us  = task.deadline_us  (BPF runtime이 dmiss 검출에 사용)
 ```
+
+> **참고 (2026-12-15, DDR-008 D-29):** `Ts_j`는 task가 선언한 주기(`task.period_us`)이다. 이것이 보충 주기이며 P1에서는 MIT이기도 하다. `min_inter_arrival_us`는 `schedinfo.proto`에 없다.
+
+> **참고 (2026-12-15, DDR-008 D-20):** `deadline_us`는 각 Event의 상대 deadline D이다. TIMPANI-N의 DeadlineMonitor가 t_arr + D를 검사한다. BPF는 L2 deadline을 판정하지 않는다.
 
 #### 4-D: 할당 알고리즘 (Safety CBS — 거부 불가)
 
@@ -741,6 +747,8 @@ void BPF_STRUCT_OPS(timpani_stopping, struct task_struct *p, bool runnable)
 }
 ```
 
+> **참고 (2026-12-15, DDR-008 D-10, D-20):** 이 의사코드 끝의 "CBS deadline miss 검사 (옵션)" 블록은 현재 성립하지 않는다. BPF에는 L2 deadline miss 검사가 없다. BPF는 `FAULT_DMISS`를 TT 경로에서만 낸다. L2 Event의 deadline은 도착 기준이며 TIMPANI-N의 DeadlineMonitor가 검사한다.
+
 ### 4.5 CBS 예산 보충 — Lazy + Backup 단일화
 
 #### 4.5.1 설계 결정 — `bpf_timer` 미채택
@@ -1070,6 +1078,8 @@ t=20ms     hyperperiod 종료, 다음 주기 반복
   → 다음 Gap에서 dispatch
 ```
 
+> **참고 (2026-12-15, DDR-008 D-25):** `ttsched_signal_arrival()`은 코드에 없으며 DDR-005 API가 아니다. Event API는 `libtimpani_evt`의 `timpani_evt_init` / `timpani_evt_open` / `timpani_evt_post` / `timpani_evt_wait` / `timpani_evt_done`이다. 현재 흐름은 다음과 같다. 게시자가 `src = timpani_evt_open("col_detect")`로 얻은 `src`로 `timpani_evt_post(src, t_arr, payload, len, &id)`를 호출한다. → Event 레코드가 `/timpani_evt`의 슬롯에 기록되고 futex로 워커를 깨운다. → BPF가 task wake-up을 감지한다. → `ops.enqueue()`: `cbs->remaining_us > 0` → 배정 CPU의 CBS 큐(CPU별 L2 큐, DDR-008 D-06; §4.2의 단일 `CBS_DSQ`가 아니다). → 워커가 다음 Gap에서 dispatch된다. → 워커가 `timpani_evt_wait()`에서 반환하고 Job 하나가 시작된다. Job은 `timpani_evt_done()`으로 끝난다.
+
 ---
 
 ## 6. 다중 Isolated CPU 배치 전략
@@ -1169,6 +1179,12 @@ fn assign_isolated_cpus(
 | `BUDGET_EXCEED` (L2) | CBS task가 budget_us 소진 (자연스러운 throttle) | ops.stopping() — 알림용, fault 아님 |
 | `WATCHDOG` | Timpani-N daemon이 Sporadic task 미도착 감지 | userspace fault_monitor (FaultPolicy.watchdog_period_us) |
 
+> **참고 (2026-12-15, DDR-008 D-10, D-13, D-20):** L2 행과 `WATCHDOG` 행은 현재 다음과 같다.
+> - `DMISS` (L2): Job이 그 Event의 t_arr + deadline_us까지 끝나지 않는다. TIMPANI-N의 DeadlineMonitor(userspace)가 감지한다. Event 슬롯에 계수하고 DDR-012 §4.3과 DDR-008 D-27의 규칙으로 보고한다. BPF에서는 발생시키지 않는다.
+> - `BUDGET_EXCEED` (L2): CBS 서버가 throttle에 진입한다(그 윈도우에서 budget_us를 모두 썼다). `ops.enqueue()`에서 throttle 에피소드당 한 번 발생시킨다. 알림용이며 Pullpiri에 보고한다(DDR-008 D-26).
+> - `MIT_VIOLATION` (L2, 이 표에 행이 없다): 한 Event source의 두 도착 간격이 MIT(P1에서는 CBS 주기)보다 짧다. `libtimpani_evt`의 post에서 계수한다. TIMPANI-N이 source별로 T_s 윈도우당 최대 한 번, 위반 수와 함께 보고한다(DDR-008 D-10, D-29). BPF에서는 발생시키지 않는다.
+> - `WATCHDOG`: 예약 값이다. Event 침묵 감시는 P2이며 미구현이다. `FaultPolicy.watchdog_period_us`는 어느 proto 파일에도 없다.
+
 ---
 
 ## 8. Feasibility 분석 — 통합 조건 정리
@@ -1252,7 +1268,7 @@ Layer 3: 예산 격리 (CBS)
 - [ ] `CBS_MIN_EXEC_US` 값 결정 (초기 후보: 100μs — Antigravity PoC 측정 필요)
 - [ ] `U_overhead = 0.02` 값 검증 (PREEMPT_RT + sched_ext 실측, DDR-005 §Q3)
 - [ ] L1 harmonic period 강제 정책 (DDR-004 미결 항목과 연계)
-- [ ] L2 CBS deadline miss 처리 정책 (FaultPolicy 적용 범위 — DDR-001 fault 정책과 연계)
+- [ ] L2 CBS deadline miss 처리 정책: 감지와 보고는 결정되었다(task별 판정, 워크로드당 한 번 보고, DDR-008 D-27). 미결: L2 miss에 대한 반응과 복구, P2 (DDR-008 D-23, DDR-012 §4.4)
 - [ ] CPU 배정 시 worst-fit vs best-fit 선택 (§3.3, §6.2)
 - [ ] `compute_us_to_next_tt()`의 BPF 구현 (per-CPU 다음 TT_START 시각을 어떻게 조회하는가) — `next_tt_start_map` 신규 도입 필요 검토
 - [ ] §4.5 Lazy 보충의 BPF iteration 한계값 (`THROTTLED_DSQ` 순회 상한, `PROMOTE_BUDGET`) — verifier 통과 가능한 최대치 측정
