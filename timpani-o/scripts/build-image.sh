@@ -8,7 +8,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 
 # Image configuration
-REGISTRY="sdv.lge.com"
+# The default registry path may be invalid; set REGISTRY to match your own environment.
+REGISTRY="${REGISTRY:-localhost}"
 IMAGE_NAME="timpani/timpani-o"
 VERSION="${1:-latest}"
 
