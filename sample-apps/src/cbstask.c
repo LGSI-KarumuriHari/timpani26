@@ -84,8 +84,8 @@ static inline void get_cbs_event(void)
     ts.tv_nsec = inter_arrival_adj_ns % NSEC_PER_SEC;
     nanosleep(&ts, NULL);
 
+    /* No per-event output: the wake-up starts the CBS job. */
     last_wakeup_ns = get_mono_time();
-    printf("%s(%d) woke up after %lu ms\n", pr_name, getpid(), inter_arrival_ns/NSEC_PER_MSEC);
 }
 
 // Function for real-time workload
@@ -112,9 +112,7 @@ static void inline do_workload(void)
         currt_ns = get_cpu_time() - start_ns;
         if (currt_ns >= runtime_adjust_ns) break;
     }
-
-    printf("%s(%d) completed workload of %lu ms\n",
-           pr_name, getpid(), currt_ns/NSEC_PER_MSEC);
+    /* No per-job output: a write can block inside the CBS job. */
 }
 
 int main(int argc, char *argv[])

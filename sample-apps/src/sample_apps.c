@@ -128,22 +128,19 @@ static int stress_cpu_fibonacci(void)
 {
     const uint64_t fn_res = 0xa94fad42221f2702ULL;
     register uint64_t f1 = 0, f2 = 1, fn;
-    uint64_t i = 0;
 
     do {
         fn = f1 + f2;
         f1 = f2;
         f2 = fn;
-        i++;
     } while (!(fn & 0x8000000000000000ULL));
 
+    /* No output on success: this runs inside the TT job. */
     if (fn_res != fn) {
         perror(
             "fibonacci: fibonacci error detected, summation "
             "or assignment failure\n");
         return EXIT_FAILURE;
-    } else {
-        printf("%lu loops completed!!!\n", i);
     }
 
     return EXIT_SUCCESS;

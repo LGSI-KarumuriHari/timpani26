@@ -373,3 +373,22 @@ set_tests_properties(EvtRuntimeTest PROPERTIES
     RUN_SERIAL ON
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# spsc_ring.h: hand-over ring of the SOME/IP sample (feature 008 P1). The
+# header lives in examples/someip; it is plain C++ so it is tested here.
+add_executable(test_spsc_ring test_spsc_ring.cpp)
+target_include_directories(test_spsc_ring PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../examples/someip/include
+)
+target_compile_options(test_spsc_ring PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_spsc_ring
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME SpscRingTest COMMAND test_spsc_ring)
+set_tests_properties(SpscRingTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)

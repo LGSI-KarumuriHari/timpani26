@@ -3,6 +3,21 @@
 Step-by-step flow for running `mock_radar_producer` (L1 TT) and `fcw_consumer` (L2 CBS) under
 timpani-o / timpani-n, plus the commands to inject every anomaly.
 
+The run guide `doc/docs/run-guide-008-event-driven.md` has the same flow for `evttask` and this
+sample, with the log lines of target runs to compare against.
+
+`fcw_consumer` uses the Event API of `libtimpani_evt` (`sample-apps/src/timpani_evt.h`), the same
+contract as `sample-apps/src/evttask.c`: the SOME/IP receive handler posts one Event per alert
+(`timpani_evt_post`), and the worker `cbs_task` runs one Job per Event (`timpani_evt_wait`, work,
+`timpani_evt_done`). `libtimpani_rt` is only the TT wrapper of the producer.
+
+Rules for a real-time job (the TT job of `tt_task`, the Job of `cbs_task`):
+- No blocking call (no lock, no sleep, no wait other than the TIMPANI wait call).
+- No output (no `printf`, no `std::cout`, no log write).
+- No network call (the SOME/IP send of the producer runs in the helper thread `radar_tx`).
+- Hand results over through the fixed-size ring `include/spsc_ring.h`; a normal-policy helper
+  thread (`radar_tx`, `fcw_log`) sends and prints them.
+
 Replace `<path-to-timpani>` with the location of your TIMPANI checkout:
 
 ```bash
@@ -54,7 +69,7 @@ workloads:
         priority: 18
         policy: FIFO
         cpu_affinity: 0x1
-        period: 20000
+        period: 18000
         runtime: 2000
         deadline: 5000
         release_time: 0
@@ -134,10 +149,11 @@ Expected timpani-n output after T5:
 [main] Registered task in BPF: tt_task pid=<tid> type=TT ...
 [main] Applied SCHED_EXT to tt_task pid=<tid>
 [main] Applied SCHED_EXT to CBS cbs_task pid=<tid>
-[main] Registered CBS task in BPF: cbs_task ... budget=2000us period=20000us
+[main] Registered CBS task in BPF: cbs_task ... budget=2000us period=18000us
 ```
 The producer then runs every 20 ms. Frames are published once the target is closer than 15 m, and the
-consumer logs `Processed Frame ...`.
+consumer logs `[fcw] frame ...`. The frame lines are printed by the helper threads, so they appear
+up to a few milliseconds after the job ends.
 
 ---
 
@@ -151,19 +167,24 @@ registered. Run the commands from `$TIMPANI_ROOT/examples/someip/build` with
 | Case | T1 (consumer) | T2 (producer) | Evidence |
 |---|---|---|---|
 | Normal | `./radar_based_fcw/fcw_consumer` | `./radar_based_fcw/mock_radar_producer` | no anomalies |
-| MIT violation | normal | `./radar_based_fcw/mock_radar_producer --burst-ms 5` | consumer log: `MIT VIOLATION ... < mit=18000us` |
-| Wakeup latency | `./radar_based_fcw/fcw_consumer --wakeup-delay-ms 5` | normal | consumer log: `WAKEUP/E2E LATENCY EXCEEDED` (limit 3 ms) |
+| MIT violation | normal | `./radar_based_fcw/mock_radar_producer --burst-ms 5` | timpani-n log: `[main] L2 fault: MIT_VIOLATION task=cbs_task` |
+| Late post | `./radar_based_fcw/fcw_consumer --wakeup-delay-ms 5` | normal | timpani-n log: `L2 dmiss: task=cbs_task`, then `[main] L2 fault: DMISS` |
 | Budget exceeded | `./radar_based_fcw/fcw_consumer --overrun-ms 10` | normal | `FAULT_BUDGET_EXCEED` in the timpani-n log |
 | TT deadline miss | normal | `./radar_based_fcw/mock_radar_producer --tt-overrun-ms 25` | `Dmiss` lines for `tt_task`, fault to timpani-o |
-| CBS deadline miss | `./radar_based_fcw/fcw_consumer --overrun-ms 10` | normal | consumer log: `DEADLINE_MISS`; timpani-n reports nothing yet |
+| CBS deadline miss | `./radar_based_fcw/fcw_consumer --overrun-ms 10` | normal | timpani-n log: `L2 dmiss: task=cbs_task`, then `[main] L2 fault: DMISS` |
 
 Notes:
 - `--burst-ms` replaces the timpani-n wake-up with a local timer, so use it only for the MIT case.
 - Budget exceeded and the CBS deadline miss occur together: an overrun that is throttled also takes
   longer than the 5 ms deadline.
-- The BPF scheduler does not judge CBS (L2) deadlines any more (DDR-008 D-20). Until the node-side
-  deadline monitor exists, a CBS deadline miss shows only in the consumer log.
+- All faults are detected by timpani-n, not by the application: Event deadline misses and MIT
+  violations by its Event monitor, budget overruns by the BPF scheduler. Read them in the timpani-n
+  log and, once forwarded, in the timpani-o log (`Notifying Pullpiri`). The consumer flags
+  (`OVER_BUDGET`, `DEADLINE_MISS`) are its own view only.
 - The deadline-miss fault is forwarded to timpani-o only after `max_dmiss` (2) is exceeded; expect a
   few `Dmiss` counts for `tt_task` right after start-up.
-- The MIT and wakeup-latency anomalies are detected by `libtimpani_rt` and appear only in the
-  consumer log; timpani-n does not read them yet.
+- The MIT of `cbs_task` is its `period` in the workload: 18000 leaves 2 ms of margin under the
+  20 ms producer (20000 would report a MIT violation for any early frame).
+  `scripts/mock_pullpiri.yaml` must carry the same value.
+- With `--overrun-ms` the Event queue (8 Events) fills up: further posts are rejected and those frames
+  are never processed (timpani-n log: `L2 queue overflow: task=cbs_task`).

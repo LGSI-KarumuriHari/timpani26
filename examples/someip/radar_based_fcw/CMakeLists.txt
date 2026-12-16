@@ -9,12 +9,12 @@ add_executable(mock_radar_producer
 target_include_directories(mock_radar_producer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../mock_include)
 target_link_libraries(mock_radar_producer timpani_rt pthread)
 
-# FCW Consumer executable (CBS Simulator)
+# FCW Consumer executable (L2 Event worker on libtimpani_evt)
 add_executable(fcw_consumer
     fcw_consumer.cpp
 )
 target_include_directories(fcw_consumer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../mock_include)
-target_link_libraries(fcw_consumer timpani_rt pthread)
+target_link_libraries(fcw_consumer timpani_evt_static pthread)
 
 # Dummy Tasks executable (for task_A, task_B, task_C)
 add_executable(dummy_tasks
