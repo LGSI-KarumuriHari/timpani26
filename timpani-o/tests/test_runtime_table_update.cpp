@@ -1134,34 +1134,39 @@ TEST_F(Phase0Test, EnforcesTaskInfoExactBoundariesAndUtilizationLimit)
 }
 
 // EP-05: UPD-MODIFY of period, deadline, max_dmiss, task count, and non-TT
-// priority rejected via Replace (same_parameters check), plus Add duplicate-ID
+// priority rejected via Replace (same_parameters / CPU pinning), plus Add dup
 TEST_F(Phase0Test, RejectsModifyOfPeriodDeadlineAndTaskCount)
 {
     Seed();
     const auto before = Phase0TestPeer::ConfirmedInputs(Service());
 
-    auto expect_modify_rejected = [&](const SchedInfo& modified) {
+    auto expect_replace_rejected = [&](const std::vector<SchedInfo>& inputs,
+                                       const char* expected_reason) {
         std::string error;
-        EXPECT_FALSE(
-            Phase0TestPeer::PrepareReplace(Service(), {w1(), modified}, error));
-        EXPECT_NE(error.find("retained workload parameters changed"),
-                  std::string::npos)
+        EXPECT_FALSE(Phase0TestPeer::PrepareReplace(Service(), inputs, error));
+        EXPECT_NE(error.find(expected_reason), std::string::npos)
             << "unexpected error: " << error;
-        EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {w1(), modified}));
+        EXPECT_FALSE(Phase0TestPeer::Replace(Service(), inputs));
     };
 
-    expect_modify_rejected(workload("W2", "w2_task", 10000, 1000, 10000));
-    expect_modify_rejected(workload("W2", "w2_task", 20000, 1000, 8000));
+    const char* kModified = "retained workload parameters changed";
+    expect_replace_rejected(
+        {w1(), workload("W2", "w2_task", 10000, 1000, 10000)}, kModified);
+    expect_replace_rejected(
+        {w1(), workload("W2", "w2_task", 20000, 1000, 8000)}, kModified);
     auto changed_dmiss = w2();
     changed_dmiss.mutable_tasks(0)->set_max_dmiss(5);
-    expect_modify_rejected(changed_dmiss);
+    expect_replace_rejected({w1(), changed_dmiss}, kModified);
+    auto changed_prio = w2();
+    changed_prio.mutable_tasks(0)->set_priority(99);
+    expect_replace_rejected({w1(), changed_prio}, kModified);
+    auto fewer_tasks = workload("W1", "w1_fast", 10000, 1000, 2000);
+    expect_replace_rejected({fewer_tasks, w2()}, kModified);
     auto extra_task = w2();
     *extra_task.add_tasks() =
         workload("W2", "w2_extra", 20000, 500, 10000).tasks(0);
-    expect_modify_rejected(extra_task);
-    auto changed_prio = w2();
-    changed_prio.mutable_tasks(0)->set_priority(99);
-    expect_modify_rejected(changed_prio);
+    expect_replace_rejected({w1(), extra_task},
+                            "retained task has no stable CPU assignment");
 
     // AddSchedInfo on an existing workload_id is rejected at duplicate-ID check
     EXPECT_EQ(Add(w2()), -1);
