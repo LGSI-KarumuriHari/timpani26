@@ -16,7 +16,8 @@
  * own except in done(), where a late end is recorded as a miss.
  *
  * The library uses its own POSIX shared memory object /timpani_evt, created
- * by timpani-n. It does not touch /timpani_ttsched or libttsched.
+ * by timpani-n. Its activation path uses only /timpani_evt; init/wait perform
+ * a read-only 011/009 probe solely to reject Phase 0 same-Task mixed use.
  */
 
 #include <stdint.h>
@@ -85,6 +86,7 @@ extern "C" {
  * nothing is mapped and later calls return TIMPANI_EVT_E_INACTIVE.
  */
 void timpani_evt_init(void);
+void timpani_evt_refresh_protocol_probe(void);
 
 /*
  * Non-RT. Resolves the handle for @task_id (1..15 bytes) in the per-process
@@ -121,7 +123,8 @@ int timpani_evt_post(timpani_evt_t src, uint64_t t_arr_ns, const void* payload,
  * (exactly one Event). 0: *ev filled, Job open.
  * TIMPANI_EVT_E_INACTIVE: cannot wait now (a short back-off runs inside the
  * call); call timpani_evt_init() and retry.
- * TIMPANI_EVT_E_STATE: the previous Job was not ended with done().
+ * TIMPANI_EVT_E_STATE: the previous Job was not ended with done(), or the
+ * same Task is already bound to the Phase 0 009 Data protocol.
  * TIMPANI_EVT_E_INVAL: @ev is NULL.
  */
 int timpani_evt_wait(struct timpani_evt_event* ev);

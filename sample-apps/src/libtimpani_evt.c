@@ -28,6 +28,7 @@
 
 #include "timpani_evt.h"
 #include "timpani_evt_shm.h"
+#include "timpani_protocol_exclusion.h"
 
 #ifndef TIMPANI_EVT_SHM_PATH
 #define TIMPANI_EVT_SHM_PATH "/timpani_evt"
@@ -57,7 +58,9 @@ static struct timpani_evt_shm* g_shm;
 
 static __thread char g_tl_name[TIMPANI_EVT_NAME_LEN]; /* this thread */
 static __thread int g_tl_slot = -1;
-static __thread int g_tl_open;                    /* a Job is open */
+static __thread int g_tl_open; /* a Job is open */
+static __thread int g_tl_data_conflict;
+static __thread struct timpani_data_probe g_tl_data_probe = {.slot = -1};
 static __thread struct timpani_evt_slot* g_tl_sl; /* slot of that Job */
 static __thread struct timpani_evt_job g_tl_job;
 
@@ -94,6 +97,8 @@ static int evt_futex_wait(uint32_t* word, uint32_t expected)
 
     if (syscall(SYS_futex, word, FUTEX_WAIT, expected, &recheck, NULL, 0) == 0)
         return 0;
+    /* A recheck timeout only means no event arrived within the recheck
+     * period: scan again. Idle is not source inactivity. */
     return errno == EAGAIN || errno == EINTR || errno == ETIMEDOUT ? 0 : -1;
 }
 
@@ -240,6 +245,16 @@ static struct timpani_evt_slot* evt_thread_slot(void)
 
 /* ---- public API ---- */
 
+void timpani_evt_refresh_protocol_probe(void)
+{
+    /* This is the explicit non-RT refresh boundary: always re-attach the
+     * 011/009 objects, even while the kept pointers still look usable. A
+     * restarted daemon replaces them underneath the process, and a probe
+     * retained on a retired mapping would keep reporting the old world. */
+    (void)timpani_data_probe_attach(&g_tl_data_probe, g_tl_name);
+    g_tl_data_conflict = timpani_data_probe_active(&g_tl_data_probe);
+}
+
 void timpani_evt_init(void)
 {
     char name[TIMPANI_EVT_NAME_LEN] = {0};
@@ -254,6 +269,7 @@ void timpani_evt_init(void)
         name[0] = '\0';
     name[TIMPANI_EVT_NAME_LEN - 1] = '\0';
     memcpy(g_tl_name, name, sizeof g_tl_name);
+    timpani_evt_refresh_protocol_probe();
     g_tl_slot = -1;
 }
 
@@ -303,6 +319,11 @@ int timpani_evt_wait(struct timpani_evt_event* ev)
     if (sl == NULL) return evt_backoff_inactive();
     for (;;) {
         uint32_t word = 0;
+        if (timpani_data_probe_active(&g_tl_data_probe)) {
+            g_tl_data_conflict = 1;
+            return TIMPANI_EVT_E_STATE;
+        }
+        g_tl_data_conflict = 0;
         const enum timpani_evt_take took =
             timpani_evt_shm_take(sl, evt_mono_ns(), &word, &g_tl_job, ev);
 

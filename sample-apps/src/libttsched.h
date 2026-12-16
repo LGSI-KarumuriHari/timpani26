@@ -14,6 +14,9 @@
  * different value is paired with an incompatible daemon and must fail
  * loudly instead of silently skipping work. */
 #define TIMPANI_TTSCHED_VERSION 2U
+#ifndef TIMPANI_TTSCHED_SHM_NAME
+#define TIMPANI_TTSCHED_SHM_NAME "/timpani_ttsched"
+#endif
 #define TIMPANI_MAX_TASKS 32
 
 /**
@@ -63,6 +66,10 @@ extern "C" {
  */
 void ttsched_init(void);
 
+/* Non-RT startup preparation: retry only opposite-protocol probe mappings.
+ * Never call from a release, claim, signal, or wait hot path. */
+void ttsched_refresh_protocol_probes(void);
+
 /**
  * ttsched_wait_next_period() - Block until TimerMaster fires this task's slot.
  *
@@ -78,6 +85,25 @@ void ttsched_init(void);
  * is not yet published or timpani-n is not running.
  */
 int ttsched_wait_next_period(void);
+
+/* Bounded variant for sample runners. deadline_monotonic_ns is absolute
+ * CLOCK_MONOTONIC; it does not alter the ordinary untimed 011 contract. */
+int ttsched_wait_next_period_until(uint64_t deadline_monotonic_ns);
+
+/* DDR-009 Data-Driven Pipeline API. The 009 mapping is separate from the
+ * 011 /timpani_ttsched mapping and is attached lazily by ttsched_init(). */
+/* @task_name is the target CBS Source. The caller must have opened 009
+ * read-write; an adapter may release a different, explicitly named Source. */
+int ttsched_release_source(const char* task_name, uint32_t job_token);
+int ttsched_current_job_token(uint32_t* job_token);
+int ttsched_signal_ready(uint32_t job_token);
+int ttsched_wait_data(uint32_t* job_token);
+int ttsched_wait_data_until(uint32_t* job_token,
+                            uint64_t deadline_monotonic_ns);
+
+/* Read-only metadata used by sample/verification applications. The returned
+ * execution model comes from the immutable 009/N binding, not an app input. */
+int ttsched_data_metadata(uint16_t* execution_model, uint64_t* deadline_ns);
 
 #ifdef __cplusplus
 }
