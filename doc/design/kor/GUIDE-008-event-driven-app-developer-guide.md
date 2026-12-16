@@ -37,8 +37,8 @@ SPDX-License-Identifier: MIT
 | 항목 | 지금 가능 여부 | 비고 |
 |:--|:--|:--|
 | `ttsched_evt_*` 게시와 대기 | 불가 | 현행 libttsched에 없다. P1 승인과 구현 뒤 |
-| 워크로드 YAML과 `scripts/mock_pullpiri.py` | 조건부 | 현행 키만 쓴다. MIT 키는 승인 뒤. protobuf 스텁을 다시 생성해야 L2로 분류된다(8.2 알려진 문제) |
-| 현행 FCW 예제 실행과 이상 주입 | 조건부 | 8장. 현행 `libtimpani_rt`를 쓰며 수정 전이다. Linux, 격리 CPU, 스텁 재생성이 필요하다 |
+| 워크로드 YAML과 `scripts/mock_pullpiri.py` | 조건부 | 현행 키만 쓴다. MIT 키는 승인 뒤. 저장소의 protobuf 스텁은 현재 proto와 맞는다(8.2) |
+| 현행 FCW 예제 실행과 이상 주입 | 조건부 | 8장. 현행 `libtimpani_rt`를 쓰며 수정 전이다. Linux와 격리 CPU가 필요하다 |
 | C, MIT 측정 | 부분 가능 | `budget_used_us`는 제안 필드라 쓸 수 없다. 예비 측정은 4장 3단계 |
 | 수용식 계산 | 손으로 가능 | 4장 수용식을 직접 계산한다. TIMPANI-O 자동 판정은 [P1 제안] |
 | 폴트와 Job 기록 보기 | 부분 가능 | 현행은 timpani-n 로그의 Dmiss와 폴트 줄. 표식과 Job 기록은 P1 |
@@ -114,7 +114,7 @@ workloads:
         max_dmiss: 2                    # DMISS를 보고하기 전 허용 횟수
 ```
 
-Event API 없이 ②의 스레드 이름과 ⑤의 선언만 맞춰도 [현행]에서 CBS 예산 집행을 받는다. protobuf 스텁 재생성과 기동 순서는 8.2절을 따른다. 다만 Event별 마감 감시와 MIT 계수는 받지 못한다(11장 Q2).
+Event API 없이 ②의 스레드 이름과 ⑤의 선언만 맞춰도 [현행]에서 CBS 예산 집행을 받는다. 기동 순서는 8.2절을 따른다. 다만 Event별 마감 감시와 MIT 계수는 받지 못한다(11장 Q2).
 
 ### 1.2 Event 한 건의 경로
 
@@ -527,14 +527,14 @@ P1에서 이 경로는 삭제된다([HLD-008 §8.4] (2)).
   빌드에는 clang, libelf, linux-tools가 필요하다([timpani-n/README.md](../../../timpani-n/README.md)).
 - 예제를 CMake로 빌드한다(`examples/someip`). timpani-o와 timpani-n을 빌드한다. 예제와 라이브러리는 Linux 전용이다(futex, prctl).
   실제 vsomeip은 필요 없다. 저장소의 mock 헤더(`examples/someip/mock_include`)가 127.0.0.1 UDP로 대신한다.
-- Python 환경: 필요 패키지는 grpcio, grpcio-tools, pyyaml이다.
+- Python 환경: 필요 패키지는 `scripts/requirements.txt`에 있다(grpcio, protobuf, PyYAML, grpcio-tools).
   가상환경 경로는 스크립트마다 다르다. `mock_pullpiri.py`와 `verify_pipeline.sh`는 `$TIMPANI_ROOT/.venv`를, 예제 README는 `scripts/.venv`를 쓴다. 한쪽으로 맞추기 전까지 두 경로에 모두 설치한다.
+- mock의 Python 스텁(`scripts/schedinfo_pb2.py`, `scripts/schedinfo_pb2_grpc.py`)은 `timpani-o/proto/schedinfo.proto`에서 생성해 저장소에 둔다. proto를 바꾼 뒤에는 `scripts/gen_proto_stubs.sh`로 다시 생성한다.
+  `mock_pullpiri.py`는 스텁에 `temporal_class` 필드가 없거나 YAML에 모르는 키가 있으면 오류로 멈춘다. 조용히 건너뛰지 않는다.
 - `node_configurations`의 `available_cpus`에 **Isolated CPU**(일반 작업에서 분리한 CPU)를 넣는다. README 예시는 `[2]`다. 노드 ID는 timpani-n의 노드 ID와 같아야 한다.
 - timpani-n은 root 권한이 필요하다(`sudo`). 두 앱은 격리 CPU cgroup 안의 셸에서 실행한다. 이 README에는 cgroup 설정 절차가 없다. 배치는 시스템 책임이다([A-09]).
 
 **알려진 문제 [현행]** (소스를 읽어 확인했고 실행으로 확인하지는 않았다)
-- `scripts/schedinfo_pb2.py`가 현재 proto보다 오래됐다. `temporal_class` 필드가 없고 `mock_pullpiri.py`는 없는 필드를 조용히 건너뛴다.
-  그 결과 YAML의 L2 워크로드가 TT로 분류된다. `timpani-o/proto/schedinfo.proto`에서 스텁을 다시 생성한 뒤 실행한다.
 - 격리 CPU를 찾지 못하면 timpani-n은 FATAL을 찍고 끝난다. 격리 CPU와 cgroup을 만드는 절차는 저장소 문서에 없다.
 - 앱 코드의 workload ID(`radar_workload`, `fcw_workload`)와 YAML의 `workload_id`가 다르다.
   바인딩은 스레드 이름(`tt_task`, `cbs_task`)으로 하므로 동작에는 영향이 없다.

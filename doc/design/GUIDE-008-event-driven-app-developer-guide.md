@@ -37,8 +37,8 @@ SPDX-License-Identifier: MIT
 | Item | Possible now? | Note |
 |:--|:--|:--|
 | `ttsched_evt_*` post and wait | No | Not in the current libttsched. After P1 approval and implementation |
-| Workload YAML and `scripts/mock_pullpiri.py` | Conditional | Only current keys are used. MIT keys after approval. The protobuf stubs must be regenerated before L2 is classified (8.2 known issue) |
-| Running the current FCW example and fault injection | Conditional | Chapter 8. It uses the current `libtimpani_rt` and is not yet modified. Requires Linux, isolated CPUs, and stub regeneration |
+| Workload YAML and `scripts/mock_pullpiri.py` | Conditional | Only current keys are used. MIT keys after approval. The protobuf stubs in the repository match the current proto (8.2) |
+| Running the current FCW example and fault injection | Conditional | Chapter 8. It uses the current `libtimpani_rt` and is not yet modified. Requires Linux and isolated CPUs |
 | Measuring C and MIT | Partly | `budget_used_us` is a proposed field and cannot be used. Preliminary measurement is in Chapter 4, step 3 |
 | Admission formula calculation | By hand | Calculate the admission formula in Chapter 4 directly. Automatic determination by TIMPANI-O is [P1 proposal] |
 | Viewing faults and Job records | Partly | The current output is the Dmiss and fault lines in the timpani-n log. Flags and Job records are P1 |
@@ -114,7 +114,7 @@ workloads:
         max_dmiss: 2                    # Number of DMISS allowed before it is reported
 ```
 
-Without the Event API, matching only the thread name in ② and the declaration in ⑤ still gives you CBS budget enforcement under [Current]. The protobuf stub regeneration and the startup order follow Section 8.2. However, you do not get per-Event deadline monitoring or MIT counting (Chapter 11, Q2).
+Without the Event API, matching only the thread name in ② and the declaration in ⑤ still gives you CBS budget enforcement under [Current]. The startup order follows Section 8.2. However, you do not get per-Event deadline monitoring or MIT counting (Chapter 11, Q2).
 
 ### 1.2 Path of One Event
 
@@ -527,14 +527,14 @@ The current code calls `timpani_cbs_bind_thread` and `timpani_cbs_unbind_thread`
   Building requires clang, libelf, and linux-tools ([timpani-n/README.md](../../timpani-n/README.md)).
 - Build the example with CMake (`examples/someip`). Build timpani-o and timpani-n. The example and the library are Linux-only (futex, prctl).
   The real vsomeip is not required. The mock headers in the repository (`examples/someip/mock_include`) replace it with 127.0.0.1 UDP.
-- Python environment: the required packages are grpcio, grpcio-tools, and pyyaml.
+- Python environment: the required packages are listed in `scripts/requirements.txt` (grpcio, protobuf, PyYAML, grpcio-tools).
   The virtual environment path differs by script. `mock_pullpiri.py` and `verify_pipeline.sh` use `$TIMPANI_ROOT/.venv`, and the example README uses `scripts/.venv`. Install into both paths until the paths are unified.
+- The Python stubs of the mock (`scripts/schedinfo_pb2.py`, `scripts/schedinfo_pb2_grpc.py`) are generated from `timpani-o/proto/schedinfo.proto` and are kept in the repository. After a change of the proto, regenerate them with `scripts/gen_proto_stubs.sh`.
+  `mock_pullpiri.py` stops with an error if the stubs have no `temporal_class` field, and if the YAML has a key that it does not know. It does not skip them silently.
 - Put **isolated CPUs** (CPUs separated from general work) in `available_cpus` of `node_configurations`. The README example is `[2]`. The node ID must be the same as the node ID of timpani-n.
 - timpani-n requires root privilege (`sudo`). Both apps run in a shell inside the isolated CPU cgroup. This README has no cgroup setup procedure. Placement is the responsibility of the system ([A-09]).
 
 **Known issues [Current]** (confirmed by reading the source; not confirmed by running it)
-- `scripts/schedinfo_pb2.py` is older than the current proto. It has no `temporal_class` field, and `mock_pullpiri.py` silently skips fields that do not exist.
-  As a result, the L2 workloads in the YAML are classified as TT. Regenerate the stubs from `timpani-o/proto/schedinfo.proto` before running.
 - If timpani-n cannot find an isolated CPU, it prints FATAL and ends. The repository documentation has no procedure for creating isolated CPUs and cgroups.
 - The workload IDs in the app code (`radar_workload`, `fcw_workload`) differ from the `workload_id` in YAML.
   Binding is done by thread name (`tt_task`, `cbs_task`), so it does not affect behavior.
