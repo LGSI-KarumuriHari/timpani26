@@ -29,14 +29,53 @@ Terminals used below: **T1** consumer, **T2** producer, **T3** timpani-o, **T4**
 
 ---
 
-## 1. Prerequisites
+## 1. Prerequisites & Build
 
-- Build the example: `cd $TIMPANI_ROOT/examples/someip && mkdir -p build && cd build && cmake .. && make -j$(nproc)`
-- Build timpani-o and timpani-n (`$TIMPANI_ROOT/timpani-o/build`, `$TIMPANI_ROOT/timpani-n/build`).
-- Python virtual environment with the dependencies of `scripts/mock_pullpiri.py` in
-  `$TIMPANI_ROOT/scripts/.venv`.
-- Run the two applications from a shell that is inside the isolated-CPU cgroup, otherwise they cannot
-  use the isolated CPUs (see section 5.3 of `README.md`).
+### 1.1 Build `examples/someip`, `timpani-o`, and `timpani-n`
+
+```bash
+# Build the SOME/IP FCW example
+cd $TIMPANI_ROOT/examples/someip
+mkdir -p build && cd build
+cmake ..
+make -j$(nproc)
+
+# Build timpani-o
+cd $TIMPANI_ROOT/timpani-o
+mkdir -p build && cd build
+cmake ..
+make -j$(nproc)
+
+# Build timpani-n
+cd $TIMPANI_ROOT/timpani-n
+mkdir -p build && cd build
+cmake ..
+make -j$(nproc)
+```
+
+### 1.2 Set up the Python virtual environment (for `mock_pullpiri.py`)
+
+Create and enable the virtual environment in `$TIMPANI_ROOT/scripts/.venv` and install the
+dependencies from `scripts/requirements.txt`:
+
+```bash
+cd $TIMPANI_ROOT/scripts
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 1.3 Isolated CPU cgroup (`/sys/fs/cgroup/rt-isolated`)
+
+TIMPANI's `sched_ext` BPF scheduler (`scx_timpani`) only schedules tasks that are placed inside
+the isolated-CPU cgroup (`/sys/fs/cgroup/rt-isolated`). Tasks that are **not** in this isolated
+cpuset run on non-isolated CPUs under the normal priority class and are handled by the standard
+Linux kernel scheduler instead of `scx_timpani` (meaning TIMPANI cannot enforce TT slots or CBS
+budgets on them).
+
+You can run the FCW applications either by **migrating your host shells** into
+`/sys/fs/cgroup/rt-isolated` (Option A in Section 4) or by **running them inside Podman
+containers** attached to `/rt-isolated` (Option B in Section 4, recommended).
 
 ---
 
@@ -111,16 +150,84 @@ nodes:
 
 Start the applications first: the task threads must already exist when timpani-n applies the table.
 
+Before running `T1` and `T2`, choose one of the two ways below to place the applications in the
+isolated cpuset (`/sys/fs/cgroup/rt-isolated`):
+
+- **Option A (Host shell migration):** Move each application's terminal into
+  `/sys/fs/cgroup/rt-isolated/cgroup.procs` so the launched process and its threads inherit the
+  isolated cpuset and can be scheduled by `scx_timpani`. Without this step, the tasks run on
+  non-isolated CPUs in the normal priority class and are scheduled by the standard Linux kernel
+  scheduler instead of `scx_timpani`.
+- **Option B (Podman containers — recommended):** TIMPANI is designed for containerized
+  workloads. Running `fcw_consumer` and `mock_radar_producer` in Podman with
+  `--cgroup-parent=/rt-isolated` places them directly into the isolated cgroup.
+
+### Option A: Run directly on the host (shell migration)
+
 **T1 - consumer**
 ```bash
+echo $$ | sudo tee /sys/fs/cgroup/rt-isolated/cgroup.procs
 cd $TIMPANI_ROOT/examples/someip/build
 LD_LIBRARY_PATH=. ./radar_based_fcw/fcw_consumer
 ```
 
 **T2 - producer**
 ```bash
+echo $$ | sudo tee /sys/fs/cgroup/rt-isolated/cgroup.procs
 cd $TIMPANI_ROOT/examples/someip/build
 LD_LIBRARY_PATH=. ./radar_based_fcw/mock_radar_producer
+```
+
+### Option B: Run in Podman containers (recommended)
+
+**Container prerequisites:**
+- `podman` installed on the host.
+- Cgroup v2 with `/sys/fs/cgroup/rt-isolated` configured as an `isolated` cpuset partition
+  (matching `available_cpus` in `node_configurations.yaml`, e.g. `2` or `2-3`).
+- `examples/someip` built on the host (`$TIMPANI_ROOT/examples/someip/build` contains the
+  compiled binaries and `libtimpani_rt.so`).
+- `--ipc=host` and `-v /dev/shm:/dev/shm` so the containers share `/timpani_ttsched` and
+  `/timpani_evt` POSIX shared memory with `timpani-n` on the host.
+- `--network=host` so `mock_radar_producer` and `fcw_consumer` can communicate over SOME/IP.
+
+**T1 - consumer (container)**
+```bash
+sudo podman rm -f fcw_consumer
+sudo podman run -d \
+  --cgroup-manager=cgroupfs \
+  --cgroup-parent=/rt-isolated \
+  --cpuset-cpus=2 \
+  --ipc=host \
+  --network=host \
+  -v /dev/shm:/dev/shm \
+  -v $TIMPANI_ROOT/examples/someip/build:/app:ro \
+  -w /app \
+  -e LD_LIBRARY_PATH=/app \
+  --name fcw_consumer ubuntu:22.04 \
+  ./radar_based_fcw/fcw_consumer
+```
+
+**T2 - producer (container)**
+```bash
+sudo podman rm -f fcw_producer
+sudo podman run -d \
+  --cgroup-manager=cgroupfs \
+  --cgroup-parent=/rt-isolated \
+  --cpuset-cpus=2 \
+  --ipc=host \
+  --network=host \
+  -v /dev/shm:/dev/shm \
+  -v $TIMPANI_ROOT/examples/someip/build:/app:ro \
+  -w /app \
+  -e LD_LIBRARY_PATH=/app \
+  --name fcw_producer ubuntu:22.04 \
+  ./radar_based_fcw/mock_radar_producer
+```
+
+To follow live logs from the containers:
+```bash
+sudo podman logs -f fcw_consumer
+sudo podman logs -f fcw_producer
 ```
 
 Both applications now wait: the producer for the futex wake-up from timpani-n, the consumer for events.
@@ -138,6 +245,8 @@ sudo ./timpani-n            # add -g to record the scheduling slices (<node-id>.
 ```
 
 **T5 - pullpiri mock (last)**
+
+Ensure the virtual environment from Section 1.2 is installed and activated before running:
 ```bash
 cd $TIMPANI_ROOT/scripts
 source .venv/bin/activate
