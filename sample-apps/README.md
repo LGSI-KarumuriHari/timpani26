@@ -204,8 +204,11 @@ podman-compose up -d
 
 ## Registry (Optional)
 
+The registry path in the Docker build and script execution may be invalid, so modify it to match each developer's own environment (set the `REGISTRY` environment variable):
+
 ```bash
-podman login sdv.lge.com
-podman tag sample-apps:latest sdv.lge.com/timpani/sample-apps:v0.1.0
-podman push sdv.lge.com/timpani/sample-apps:v0.1.0
+export REGISTRY=<your-registry>
+podman login ${REGISTRY}
+podman tag sample-apps:latest ${REGISTRY}/timpani/sample-apps:v0.1.0
+podman push ${REGISTRY}/timpani/sample-apps:v0.1.0
 ```
